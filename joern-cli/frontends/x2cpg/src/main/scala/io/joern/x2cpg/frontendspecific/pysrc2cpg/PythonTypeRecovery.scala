@@ -3,11 +3,13 @@ package io.joern.x2cpg.frontendspecific.pysrc2cpg
 import io.joern.x2cpg.Defines
 import io.joern.x2cpg.passes.frontend.*
 import io.shiftleft.codepropertygraph.generated.nodes.*
-import io.shiftleft.codepropertygraph.generated.{Cpg, DiffGraphBuilder, Operators, PropertyNames}
+import io.shiftleft.codepropertygraph.generated.{ControlStructureTypes, Cpg, DiffGraphBuilder, Operators, PropertyNames}
 import io.shiftleft.semanticcpg.language.*
 import io.shiftleft.semanticcpg.language.importresolver.*
 import io.shiftleft.semanticcpg.language.operatorextension.OpNodes
 import io.shiftleft.semanticcpg.language.operatorextension.OpNodes.FieldAccess
+
+import scala.collection.mutable
 
 private class PythonTypeRecovery(cpg: Cpg, state: XTypeRecoveryState, iteration: Int)
     extends XTypeRecovery[File](cpg, state, iteration) {
@@ -44,7 +46,7 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
       i.call.tag.flatMap(EvaluatedImport.tagToEvaluatedImport).foreach {
         case ResolvedMethod(fullName, alias, receiver, _) => symbolTable.put(CallAlias(alias, receiver), fullName)
         case ResolvedTypeDecl(fullName, _)                => symbolTable.put(LocalVar(entityName), fullName)
-        case ResolvedMember(basePath, memberName, _) =>
+        case ResolvedMember(basePath, memberName, _)      =>
           val memberTypes = cpg.typeDecl
             .fullNameExact(basePath)
             .member
@@ -53,6 +55,11 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
             .filterNot(_ == Defines.Any)
             .toSet
           symbolTable.put(LocalVar(entityName), memberTypes)
+          // If the imported member is called, seed the call type directly.
+          val fullName = createCallFromIdentifierTypeFullName(basePath, memberName)
+          i.call.inAst.collectAll[Method].headOption.foreach { method =>
+            method.ast.isCall.nameExact(entityName).foreach(call => symbolTable.append(call, Set(fullName)))
+          }
         case UnknownMethod(fullName, alias, receiver, _) =>
           symbolTable.put(CallAlias(alias, receiver), fullName)
         case UnknownTypeDecl(fullName, _) =>
@@ -97,7 +104,7 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
       case "<operator>.dictLiteral"  => associateTypes(i, Set(s"${Constants.builtinPrefix}dict"))
       case "<operator>.setLiteral"   => associateTypes(i, Set(s"${Constants.builtinPrefix}set"))
       case Operators.conditional     => associateTypes(i, Set(s"${Constants.builtinPrefix}bool"))
-      case Operators.indexAccess =>
+      case Operators.indexAccess     =>
         c.argument.argumentIndex(1).isCall.foreach(setCallMethodFullNameFromBase)
         visitIdentifierAssignedToIndexAccess(i, c)
       case _ => super.visitIdentifierAssignedToOperator(i, c, operation)
@@ -110,22 +117,133 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
   }
 
   override def visitIdentifierAssignedToCall(i: Identifier, c: Call): Set[String] = {
-    // Ignore legacy import representation
-    if (c.name.equals("import")) Set.empty
+    // Ignore the import call representation
+    if (c.name.equals(Operators.importCall)) Set.empty
     // Stop custom annotation representation from hitting superclass
     else if (c.name.isBlank) Set.empty
     else super.visitIdentifierAssignedToCall(i, c)
   }
 
-  override def visitIdentifierAssignedToFieldLoad(i: Identifier, fa: FieldAccess): Set[String] = {
+  private lazy val nonInstanceMethods = cu.ast.isMethodRef
+    .filter { ref =>
+      Iterator.single(ref).inAstMinusLeaf.isCall.takeWhile(_.name != Operators.assignment).exists { wrapper =>
+        wrapper.astChildren.collectAll[Identifier].nameExact("classmethod", "staticmethod").nonEmpty
+      }
+    }
+    .methodFullName
+    .toSet
+
+  private lazy val capturedLocals =
+    cu.ast.collectAll[Local].filter(_.closureBindingId.isDefined).l.groupBy(_.closureBindingId)
+
+  private val bindingsByDeclaration = mutable.Map.empty[Declaration, Set[Declaration]]
+
+  private def bindingsOf(declaration: Declaration): Set[Declaration] =
+    bindingsByDeclaration.getOrElseUpdate(
+      declaration,
+      Iterator
+        .single(declaration)
+        .repeat(_.closureBinding.flatMap { capture =>
+          capturedLocals.getOrElse(capture.closureBindingId, Nil)
+        })(using _.emit.dedup)
+        .toSet
+    )
+
+  private lazy val receiverImports = importNodes
+    .flatMap { imported =>
+      for {
+        name       <- imported.importedAs.iterator
+        assignment <- imported.call.astParent.isCall.nameExact(Operators.assignment)
+        binding    <- assignment.argument.argumentIndex(1).isIdentifier.refsTo
+      } yield name -> (assignment, binding)
+    }
+    .l
+    .groupMap(_._1)(_._2)
+
+  private def writesTo(binding: Declaration): Iterator[Call] =
+    binding._refIn.collectAll[Identifier].flatMap { reference =>
+      reference.inCall.filter { call =>
+        call.name == "<operator>.delete" ||
+        (reference.argumentIndex == 1 && call.name.startsWith(Operators.assignment))
+      }
+    }
+
+  private def precedes(first: AstNode, second: AstNode): Option[Boolean] =
+    first.lineNumber.zip(second.lineNumber).flatMap { case (firstLine, secondLine) =>
+      if (firstLine == secondLine) first.columnNumber.zip(second.columnNumber).map(_ < _)
+      else Some(firstLine < secondLine)
+    }
+
+  private def mayWriteBefore(write: Call, base: Identifier): Boolean =
+    write.method != base.method || (
+      !Iterator.single(base).inAstMinusLeaf.contains(write) &&
+        (precedes(write, base).getOrElse(true) ||
+          Iterator
+            .single(write)
+            .inAstMinusLeaf
+            .isControlStructure
+            .controlStructureTypeExact(ControlStructureTypes.FOR, ControlStructureTypes.WHILE)
+            .exists(Iterator.single(base).inAstMinusLeaf.contains(_)))
+    )
+
+  private def isBoundInstanceReceiver(base: Identifier): Boolean =
+    base.refsTo.collectAll[MethodParameterIn].exists { parameter =>
+      parameter.index == 0 && parameter.method == base.method &&
+      !nonInstanceMethods.contains(parameter.method.fullName) &&
+      !bindingsOf(parameter).iterator.flatMap(writesTo).exists(mayWriteBefore(_, base))
+    }
+
+  private def matchingImports(base: Identifier, imports: List[(Call, Declaration)]): List[Call] = {
+    val references = base.refsTo.toSet
+    imports
+      .filter { case (assignment, declaration) =>
+        val bindings       = bindingsOf(declaration)
+        val relevantWrites = bindings.iterator.flatMap(writesTo).filter(mayWriteBefore(_, base))
+        val sameMethod     = assignment.method == base.method
+        val inScope        = Iterator.single(assignment).parentBlock.headOption.exists { block =>
+          if (sameMethod) Iterator.single(base).inAstMinusLeaf.contains(block)
+          else Iterator.single(block).inAstMinusLeaf.isControlStructure.isEmpty
+        }
+        references.exists(bindings.contains) && inScope &&
+        (!sameMethod || precedes(assignment, base).contains(true)) &&
+        relevantWrites.forall(_.argument.argumentIndex(2).isCall.nameExact(Operators.importCall).nonEmpty)
+      }
+      .map(_._1)
+      .distinct
+  }
+
+  override protected def getReceiverFieldLoadTypes(fieldAccess: FieldAccess): Set[String] = {
+    fieldAccess.argumentOut.l match {
+      case List(base: Identifier, _) if base.name == "self" =>
+        if (isBoundInstanceReceiver(base)) super.getReceiverFieldLoadTypes(fieldAccess) else Set.empty
+      case List(base: Identifier, field: FieldIdentifier) if receiverImports.contains(base.name) =>
+        val imports     = matchingImports(base, receiverImports(base.name))
+        val moduleTypes = imports.iterator
+          .flatMap(_.argument.argumentIndex(2).isCall.tag)
+          .flatMap(EvaluatedImport.tagToEvaluatedImport)
+          .collect { case UnknownImport(path, _) => path }
+          .toSet
+        if (moduleTypes.nonEmpty) {
+          getInterproceduralTypes(getFieldName(fieldAccess), field.canonicalName, Set.empty, moduleTypes)
+        } else if (imports.nonEmpty) {
+          super.getReceiverFieldLoadTypes(fieldAccess)
+        } else {
+          Set.empty
+        }
+      case _ => super.getReceiverFieldLoadTypes(fieldAccess)
+    }
+  }
+
+  override def getFieldLoadTypes(fa: FieldAccess): Set[String] = {
     val fieldParents = getFieldParents(fa)
     fa.astChildren.l match {
       case List(base: Identifier, fi: FieldIdentifier) if base.name.equals("self") && fieldParents.nonEmpty =>
         val referencedFields = cpg.typeDecl.fullNameExact(fieldParents.toSeq*).member.nameExact(fi.canonicalName)
-        val globalTypes =
-          referencedFields.flatMap(m => m.typeFullName +: m.dynamicTypeHintFullName).filterNot(_ == Constants.ANY).toSet
-        associateTypes(i, globalTypes)
-      case _ => super.visitIdentifierAssignedToFieldLoad(i, fa)
+        referencedFields
+          .flatMap(field => field.typeFullName +: field.dynamicTypeHintFullName)
+          .filterNot(_ == Constants.ANY)
+          .toSet
+      case _ => super.getFieldLoadTypes(fa)
     }
   }
 
@@ -185,7 +303,7 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
         val existingTypes = (identifierTypes ++ otherTypes).distinct
         val resolvedTypes = identifierTypes.map(LocalVar.apply).flatMap(symbolTable.get)
         if (existingTypes != resolvedTypes && resolvedTypes.nonEmpty) {
-          builder.setNodeProperty(t, PropertyNames.INHERITS_FROM_TYPE_FULL_NAME, resolvedTypes)
+          builder.setNodeProperty(t, PropertyNames.InheritsFromTypeFullName, resolvedTypes)
         }
       }
   }
@@ -199,7 +317,7 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
             val clsPath = classMethod.typeDecl.fullName.toSet
             symbolTable.put(LocalVar(cls.name), clsPath)
             if (cls.typeFullName == Defines.Any)
-              builder.setNodeProperty(cls, PropertyNames.DYNAMIC_TYPE_HINT_FULL_NAME, clsPath.toSeq)
+              builder.setNodeProperty(cls, PropertyNames.DynamicTypeHintFullName, clsPath.toSeq)
           }
     }
     super.prepopulateSymbolTable()
