@@ -16,7 +16,11 @@ class JavaScriptPostProcessing(typeRecoveryConfig: XTypeRecoveryConfig) extends 
     (List(new JavaScriptInheritanceNamePass(cpg), new ConstClosurePass(cpg), new JavaScriptImportResolverPass(cpg))
       ++
         new JavaScriptTypeRecoveryPassGenerator(cpg, typeRecoveryConfig).generate() ++
-        List(new JavaScriptTypeHintCallLinker(cpg), ObjectPropertyCallLinker(cpg), new NaiveCallLinker(cpg)))
+        List(
+          new JavaScriptTypeHintCallLinker(cpg),
+          ObjectPropertyCallLinker(cpg),
+          new NaiveCallLinker(cpg, allowUnverifiedReceivers = false)
+        ))
       .foreach(_.createAndApply())
   }
 }
