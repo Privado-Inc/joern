@@ -306,8 +306,17 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
   /** For a literal, determine if it is used in the initialization of any member variables. Return list of initialized
     * members. An initialized member is either an identifier or a field-identifier.
     */
-  private def literalToInitializedMembers(lit: Literal): List[CfgNode] =
-    lit.inCall.isAssignment
+  private def literalToInitializedMembers(lit: Literal): List[CfgNode] = {
+    // An operand contributes to the value of a concatenation. An arbitrary call argument might not reach its return.
+    @scala.annotation.tailrec
+    def initializerValue(value: Expression): Expression =
+      value.inCall.methodFullNameExact(Operators.addition).headOption match {
+        case Some(addition) if value.argumentIndex == 1 || value.argumentIndex == 2 => initializerValue(addition)
+        case _                                                                    => value
+      }
+
+    val value = initializerValue(lit)
+    value.start.argumentIndex(2).inCall.isAssignment
       .or(
         _.method.nameExact(Defines.StaticInitMethodName, Defines.ConstructorMethodName, "__init__"),
         // in language such as Python, where assignments for members can be directly under a type decl
@@ -321,10 +330,37 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
               // If a member shares the name of the identifier then we consider this as a member
               lit.method.typeDecl.member.name.toSet.contains(identifier.name) =>
           identifier :: Nil
-        case call: Call if isFieldAccess(call.name) => call.ast.isFieldIdentifier.l
-        case _                                      => Nil
+        case call: Call if isFieldAccess(call.name) && value.id == lit.id => call.ast.isFieldIdentifier.l
+        case call: Call if isFieldAccess(call.name) && ownsInitializerField(call) =>
+          call.start.isFieldAccess.fieldIdentifier.l
+        case _ => Nil
       }
       .l
+  }
+
+  /** A lifted initializer can seed reads of a member of the enclosing type, so its receiver must belong to that type. */
+  private def ownsInitializerField(field: Call): Boolean = {
+    val method = field.method
+    field.argumentOption(1).exists {
+      case receiver: Identifier if receiver.name == "this" =>
+        receiver.start.refsTo.forall {
+          case parameter: MethodParameterIn => parameter.index == 0 && parameter.method.id == method.id
+          case _                            => false
+        }
+      case receiver: Identifier if receiver.name == "self" =>
+        receiver.start.refsTo.collectAll[MethodParameterIn].exists { parameter =>
+          parameter.method.id == method.id && parameter.index <= 1 &&
+          !parameter._refIn.collectAll[Identifier].exists { reference =>
+            reference.inCall.isAssignment.exists(_.target.id == reference.id)
+          }
+        }
+      case receiver: Identifier =>
+        receiver.start.refsTo.forall(_.isInstanceOf[TypeDecl]) &&
+        method.typeDecl.nameExact(receiver.name).fullNameExact(receiver.typeFullName).nonEmpty
+      case receiver: TypeRef => method.typeDecl.fullNameExact(receiver.typeFullName).nonEmpty
+      case _                 => false
+    }
+  }
 
   private def methodsRecursively(typeDecl: TypeDecl): List[Method] = {
     def methods(x: AstNode): List[Method] = {
