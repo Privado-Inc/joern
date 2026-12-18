@@ -1263,8 +1263,17 @@ class PythonAstVisitor(
     createBlock(blockStmts, lineAndCol)
   }
 
-  // TODO add case pattern and guard statements to not just as string in the JUMP_TARGET to the CPG
-  // but rather as proper AST constructs.
+  private def matchCaptureNames(pattern: ast.ipattern): Iterable[String] = pattern match {
+    case capture: ast.MatchAs        => capture.pattern.toList.flatMap(matchCaptureNames) ++ capture.name
+    case capture: ast.MatchStar      => capture.name
+    case mapping: ast.MatchMapping   => mapping.patterns.flatMap(matchCaptureNames) ++ mapping.rest
+    case cls: ast.MatchClass         => (cls.patterns ++ cls.kwd_patterns).flatMap(matchCaptureNames)
+    case sequence: ast.MatchSequence => sequence.patterns.flatMap(matchCaptureNames)
+    case alternative: ast.MatchOr    => alternative.patterns.flatMap(matchCaptureNames)
+    case _                           => Nil
+  }
+
+  // TODO represent pattern checks and guards as AST nodes.
   def convert(matchStmt: ast.Match): NewNode = {
     val controlStructureNode =
       nodeBuilder.controlStructureNode("match ... : ...", ControlStructureTypes.MATCH, lineAndColOf(matchStmt))
@@ -1283,8 +1292,16 @@ class PythonAstVisitor(
             "case " + printer.print(pattern) + caseStmt.guard.map(g => " if " + printer.print(g)).getOrElse("")
         }
       val jumpTarget = nodeBuilder.jumpNode(jumpTargetCode)
-      val bodyNodes  = caseStmt.body.map(convert)
-      jumpTarget :: createBlock(bodyNodes, lineAndColOf(caseStmt.pattern)) :: Nil
+      val location   = lineAndColOf(caseStmt.pattern)
+      // The pattern binds names before the case body runs. The matched values are unknown.
+      val captures = matchCaptureNames(caseStmt.pattern).toList.distinct.map { name =>
+        val value = nodeBuilder.unknownNode("<matched value>", "MatchCapture", location)
+        createAssignmentToIdentifier(name, value, location)
+      }
+      val bodyNodes = caseStmt.body.map(convert)
+      val caseBlock = nodeBuilder.blockNode(bodyNodes.map(codeOf).mkString("\n"), location)
+      addAstChildNodes(caseBlock, new AutoIncIndex(1), captures ++ bodyNodes)
+      jumpTarget :: caseBlock :: Nil
     }
 
     val switchBodyBlock = createBlock(caseBlocks, lineAndColOf(matchStmt))

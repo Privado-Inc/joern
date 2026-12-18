@@ -3,11 +3,13 @@ package io.joern.x2cpg.frontendspecific.pysrc2cpg
 import io.joern.x2cpg.Defines
 import io.joern.x2cpg.passes.frontend.*
 import io.shiftleft.codepropertygraph.generated.nodes.*
-import io.shiftleft.codepropertygraph.generated.{Cpg, DiffGraphBuilder, Operators, PropertyNames}
+import io.shiftleft.codepropertygraph.generated.{ControlStructureTypes, Cpg, DiffGraphBuilder, Operators, PropertyNames}
 import io.shiftleft.semanticcpg.language.*
 import io.shiftleft.semanticcpg.language.importresolver.*
 import io.shiftleft.semanticcpg.language.operatorextension.OpNodes
 import io.shiftleft.semanticcpg.language.operatorextension.OpNodes.FieldAccess
+
+import scala.collection.mutable
 
 private class PythonTypeRecovery(cpg: Cpg, state: XTypeRecoveryState, iteration: Int)
     extends XTypeRecovery[File](cpg, state, iteration) {
@@ -122,18 +124,112 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
     else super.visitIdentifierAssignedToCall(i, c)
   }
 
-  private def isBoundInstanceReceiver(base: Identifier): Boolean =
-    base.refsTo.collectAll[MethodParameterIn].exists { parameter =>
-      parameter.index == 0 && parameter.method == base.method &&
-      !parameter._refIn.collectAll[Identifier].exists { reference =>
-        reference.argumentIndex == 1 && reference.inCall.isAssignment.nonEmpty
+  private lazy val nonInstanceMethods = cu.ast.isMethodRef
+    .filter { ref =>
+      Iterator.single(ref).inAstMinusLeaf.isCall.takeWhile(_.name != Operators.assignment).exists { wrapper =>
+        wrapper.astChildren.collectAll[Identifier].nameExact("classmethod", "staticmethod").nonEmpty
+      }
+    }
+    .methodFullName
+    .toSet
+
+  private lazy val capturedLocals =
+    cu.ast.collectAll[Local].filter(_.closureBindingId.isDefined).l.groupBy(_.closureBindingId)
+
+  private val bindingsByDeclaration = mutable.Map.empty[Declaration, Set[Declaration]]
+
+  private def bindingsOf(declaration: Declaration): Set[Declaration] =
+    bindingsByDeclaration.getOrElseUpdate(
+      declaration,
+      Iterator
+        .single(declaration)
+        .repeat(_.closureBinding.flatMap { capture =>
+          capturedLocals.getOrElse(capture.closureBindingId, Nil)
+        })(using _.emit.dedup)
+        .toSet
+    )
+
+  private lazy val receiverImports = importNodes
+    .flatMap { imported =>
+      for {
+        name       <- imported.importedAs.iterator
+        assignment <- imported.call.astParent.isCall.nameExact(Operators.assignment)
+        binding    <- assignment.argument.argumentIndex(1).isIdentifier.refsTo
+      } yield name -> (assignment, binding)
+    }
+    .l
+    .groupMap(_._1)(_._2)
+
+  private def writesTo(binding: Declaration): Iterator[Call] =
+    binding._refIn.collectAll[Identifier].flatMap { reference =>
+      reference.inCall.filter { call =>
+        call.name == "<operator>.delete" ||
+        (reference.argumentIndex == 1 && call.name.startsWith(Operators.assignment))
       }
     }
 
+  private def precedes(first: AstNode, second: AstNode): Option[Boolean] =
+    first.lineNumber.zip(second.lineNumber).flatMap { case (firstLine, secondLine) =>
+      if (firstLine == secondLine) first.columnNumber.zip(second.columnNumber).map(_ < _)
+      else Some(firstLine < secondLine)
+    }
+
+  private def mayWriteBefore(write: Call, base: Identifier): Boolean =
+    write.method != base.method || (
+      !Iterator.single(base).inAstMinusLeaf.contains(write) &&
+        (precedes(write, base).getOrElse(true) ||
+          Iterator
+            .single(write)
+            .inAstMinusLeaf
+            .isControlStructure
+            .controlStructureTypeExact(ControlStructureTypes.FOR, ControlStructureTypes.WHILE)
+            .exists(Iterator.single(base).inAstMinusLeaf.contains(_)))
+    )
+
+  private def isBoundInstanceReceiver(base: Identifier): Boolean =
+    base.refsTo.collectAll[MethodParameterIn].exists { parameter =>
+      parameter.index == 0 && parameter.method == base.method &&
+      !nonInstanceMethods.contains(parameter.method.fullName) &&
+      !bindingsOf(parameter).iterator.flatMap(writesTo).exists(mayWriteBefore(_, base))
+    }
+
+  private def matchingImports(base: Identifier, imports: List[(Call, Declaration)]): List[Call] = {
+    val references = base.refsTo.toSet
+    imports
+      .filter { case (assignment, declaration) =>
+        val bindings       = bindingsOf(declaration)
+        val relevantWrites = bindings.iterator.flatMap(writesTo).filter(mayWriteBefore(_, base))
+        val sameMethod     = assignment.method == base.method
+        val inScope        = Iterator.single(assignment).parentBlock.headOption.exists { block =>
+          if (sameMethod) Iterator.single(base).inAstMinusLeaf.contains(block)
+          else Iterator.single(block).inAstMinusLeaf.isControlStructure.isEmpty
+        }
+        references.exists(bindings.contains) && inScope &&
+        (!sameMethod || precedes(assignment, base).contains(true)) &&
+        relevantWrites.forall(_.argument.argumentIndex(2).isCall.nameExact(Operators.importCall).nonEmpty)
+      }
+      .map(_._1)
+      .distinct
+  }
+
   override protected def getReceiverFieldLoadTypes(fieldAccess: FieldAccess): Set[String] = {
-    fieldAccess.argument(1) match {
-      case base: Identifier if base.name == "self" && !isBoundInstanceReceiver(base) =>
-        Set.empty
+    fieldAccess.argumentOut.l match {
+      case List(base: Identifier, _) if base.name == "self" =>
+        if (isBoundInstanceReceiver(base)) super.getReceiverFieldLoadTypes(fieldAccess) else Set.empty
+      case List(base: Identifier, field: FieldIdentifier) if receiverImports.contains(base.name) =>
+        val imports     = matchingImports(base, receiverImports(base.name))
+        val moduleTypes = imports.iterator
+          .flatMap(_.argument.argumentIndex(2).isCall.tag)
+          .flatMap(EvaluatedImport.tagToEvaluatedImport)
+          .collect { case UnknownImport(path, _) => path }
+          .toSet
+        if (moduleTypes.nonEmpty) {
+          getInterproceduralTypes(getFieldName(fieldAccess), field.canonicalName, Set.empty, moduleTypes)
+        } else if (imports.nonEmpty) {
+          super.getReceiverFieldLoadTypes(fieldAccess)
+        } else {
+          Set.empty
+        }
       case _ => super.getReceiverFieldLoadTypes(fieldAccess)
     }
   }

@@ -547,6 +547,88 @@ class TypeRecoveryPassTests extends PySrc2CpgFixture(withOssDataflow = false) {
     }
   }
 
+  "qualified calls on imported receivers" should {
+    val cases = List(
+      "a parameter shadowing the module" -> """|import urllib.request
+                                             |def send(urllib, url, proxy):
+                                             |    return urllib.request.urlopen(url)
+                                             |""".stripMargin,
+      "a reassigned local import" -> """|def send(url, proxy):
+                                       |    import urllib.request
+                                       |    urllib = proxy
+                                       |    return urllib.request.urlopen(url)
+                                       |""".stripMargin,
+      "a pattern capture shadowing the module" -> """|import urllib.request
+                                                   |def send(url, proxy):
+                                                   |    match proxy:
+                                                   |        case urllib:
+                                                   |            return urllib.request.urlopen(url)
+                                                   |""".stripMargin
+    )
+
+    cases.foreach { case (description, source) =>
+      s"leave the call unresolved for $description" in {
+        val cpg = code(source).cpg
+        inside(cpg.call.nameExact("urlopen").l) { case List(call) =>
+          call.methodFullName shouldBe "<unknownFullName>"
+          call.dynamicTypeHintFullName shouldBe empty
+        }
+      }
+    }
+
+    "resolve a call after an import in the same branch" in {
+      val cpg = code("""
+        |def send(url, enabled):
+        |    if enabled:
+        |        import urllib.request
+        |        return urllib.request.urlopen(url)
+        |""".stripMargin).cpg
+      inside(cpg.call.nameExact("urlopen").l) { case List(call) =>
+        call.methodFullName shouldBe "urllib.py:<module>.<member>(request).urlopen"
+      }
+    }
+  }
+
+  "qualified calls through instance receivers" should {
+    lazy val cpg = code("""
+      |import os
+      |from langchain_openai import ChatOpenAI
+      |class Client:
+      |    def __init__(self):
+      |        self.llm = ChatOpenAI()
+      |
+      |    @classmethod
+      |    def class_call(self, prompt):
+      |        return self.llm.invoke(prompt)
+      |
+      |    def match_call(self, proxy, prompt):
+      |        match proxy:
+      |            case {"replacement": self}:
+      |                return self.llm.invoke(prompt)
+      |
+      |    def before_reassignment(self, proxy, prompt):
+      |        setting = os.environ["SETTING"]
+      |        result = self.llm.invoke(prompt)
+      |        self = proxy
+      |        return result
+      |""".stripMargin).cpg
+
+    List("class_call", "match_call").foreach { method =>
+      s"leave the call in $method unresolved" in {
+        inside(cpg.method.nameExact(method).ast.isCall.nameExact("invoke").l) { case List(call) =>
+          call.methodFullName shouldBe "<unknownFullName>"
+          call.dynamicTypeHintFullName.exists(_.startsWith("langchain_openai.")) shouldBe false
+        }
+      }
+    }
+
+    "resolve a call before a later reassignment" in {
+      inside(cpg.method.nameExact("before_reassignment").ast.isCall.nameExact("invoke").l) { case List(call) =>
+        call.methodFullName shouldBe "langchain_openai.py:<module>.ChatOpenAI.__init__.<returnValue>.invoke"
+      }
+    }
+  }
+
   "a recursive field access based call type" should {
     lazy val cpg = code(
       """
