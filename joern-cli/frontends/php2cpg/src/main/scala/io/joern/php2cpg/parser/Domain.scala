@@ -161,8 +161,7 @@ object Domain {
     byRef: Boolean,
     isVariadic: Boolean,
     default: Option[PhpExpr],
-    // TODO type
-    flags: Int,
+    modifiers: List[String],
     attributes: PhpAttributes,
     attributeGroups: Seq[PhpAttributeGroup]
   ) extends PhpNode
@@ -1405,7 +1404,7 @@ object Domain {
       byRef = json("byRef").bool,
       isVariadic = json("variadic").bool,
       default = json.obj.get("default").filterNot(_.isNull).map(readExpr),
-      flags = json("flags").num.toInt,
+      modifiers = PhpModifiers.getModifierSet(json),
       attributes = PhpAttributes(json),
       attributeGroups
     )

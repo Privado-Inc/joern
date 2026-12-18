@@ -909,9 +909,8 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
   protected def getFieldLoadTypes(fa: FieldAccess): Set[String] = {
     val fieldName = getFieldName(fa)
     fa.argumentOut.l match {
-      case ::(base: Identifier, ::(fi: FieldIdentifier, _)) if symbolTable.contains(LocalVar(base.name)) =>
-        // Get field from global table if referenced as a variable
-        val localTypes = symbolTable.get(LocalVar(base.name))
+      case ::(base: Identifier, ::(fi: FieldIdentifier, _)) if identifierTypes(base).nonEmpty =>
+        val localTypes = identifierTypes(base)
         getInterproceduralTypes(base, fi, fieldName, localTypes)
       case ::(base: Identifier, ::(fi: FieldIdentifier, _)) if symbolTable.contains(LocalVar(fieldName)) =>
         val localTypes = symbolTable.get(LocalVar(fieldName))
@@ -958,14 +957,21 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
   protected def visitIdentifierAssignedToCast(i: Identifier, c: Call): Set[String] =
     associateTypes(i, (c.typeFullName +: (c.dynamicTypeHintFullName ++ c.possibleTypes)).filterNot(_ == "ANY").toSet)
 
+  private def identifierTypes(base: Identifier): Set[String] = {
+    val scoped = symbolTable.get(base)
+    if (scoped.nonEmpty) scoped else symbolTable.get(LocalVar(base.name))
+  }
+
   protected def getFieldBaseType(base: Identifier, fi: FieldIdentifier): Set[String] =
-    getFieldBaseType(base.name, fi.canonicalName)
+    getFieldBaseType(identifierTypes(base), fi.canonicalName)
 
   protected def getFieldBaseType(baseName: String, fieldName: String): Set[String] =
-    symbolTable
-      .get(LocalVar(baseName))
-      .flatMap(t => typeDeclIterator(t).member.nameExact(fieldName))
-      .flatMap(m => m.typeFullName +: (m.dynamicTypeHintFullName ++ m.possibleTypes))
+    getFieldBaseType(symbolTable.get(LocalVar(baseName)), fieldName)
+
+  private def getFieldBaseType(baseTypes: Set[String], fieldName: String): Set[String] =
+    baseTypes
+      .flatMap(typeName => typeDeclIterator(typeName).member.nameExact(fieldName))
+      .flatMap(member => member.typeFullName +: (member.dynamicTypeHintFullName ++ member.possibleTypes))
       .filterNot(_ == "ANY")
 
   protected def visitReturns(ret: Return): Unit = {
@@ -1040,7 +1046,9 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
             if (state.enableDummyTypesForThisIteration) symbolTable.get(x).toSeq
             else symbolTable.get(x).filterNot(XTypeRecovery.isDummyType).toSeq
           storeCallTypeInfo(x, typs)
-        case x: Call if symbolTable.contains(CallAlias(x.name)) && !x.name.startsWith("<operator>") =>
+        case x: Call
+            if symbolTable
+              .contains(CallAlias(x.name)) && !x.name.startsWith("<operator>") && allowUnqualifiedCallAlias(x) =>
           val typs = symbolTable
             .get(CallAlias(x.name))
             .map { t =>
@@ -1060,6 +1068,9 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
     // Set types in an atomic way
     newTypesForMembers.foreach { case (m, ts) => storeDefaultTypeInfo(m, ts.toSeq) }
   }
+
+  /** Allows frontends to reject a bare method-name alias when a call must be resolved through its receiver. */
+  protected def allowUnqualifiedCallAlias(call: Call): Boolean = true
 
   protected def createCallFromIdentifierTypeFullName(typeFullName: String, callName: String): String =
     s"$typeFullName$pathSep$callName"
@@ -1082,7 +1093,7 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
   /** Sets the type of a call whose receiver is a field access chain `a.b.c.d` that is not based on a temporary
     * variable. The types of `a.b` are determined as for a field load and then followed along the field name `c`.
     */
-  private def setTypeInformationForFieldAccessReceiver(receiver: Call): Unit = {
+  protected def setTypeInformationForFieldAccessReceiver(receiver: Call): Unit = {
     for {
       call                      <- receiver.receivedCall
       (firstAccess, fieldNames) <- unpackFieldAccessChain(receiver) if fieldNames.nonEmpty
