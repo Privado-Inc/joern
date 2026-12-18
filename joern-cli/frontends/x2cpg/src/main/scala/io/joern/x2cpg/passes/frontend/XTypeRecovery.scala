@@ -970,8 +970,8 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
 
   private def getFieldBaseType(baseTypes: Set[String], fieldName: String): Set[String] =
     baseTypes
-      .flatMap(t => typeDeclIterator(t).member.nameExact(fieldName))
-      .flatMap(m => m.typeFullName +: (m.dynamicTypeHintFullName ++ m.possibleTypes))
+      .flatMap(typeName => typeDeclIterator(typeName).member.nameExact(fieldName))
+      .flatMap(member => member.typeFullName +: (member.dynamicTypeHintFullName ++ member.possibleTypes))
       .filterNot(_ == "ANY")
 
   protected def visitReturns(ret: Return): Unit = {
