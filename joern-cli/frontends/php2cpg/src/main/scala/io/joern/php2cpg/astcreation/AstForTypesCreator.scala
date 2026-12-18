@@ -264,12 +264,18 @@ trait AstForTypesCreator(implicit withSchemaValidation: ValidationMode) { this: 
     val classConsts = bodyStmts.collect { case cs: PhpConstStmt => cs }.flatMap(astsForConstStmt)
     val properties  = bodyStmts.collect { case cp: PhpPropertyStmt => cp }.flatMap(astsForPropertyStmt)
 
-    val explicitConstructorAst = bodyStmts.collectFirst {
-      case m: PhpMethodDecl if m.name.name == ConstructorMethodName => astForConstructor(m)
+    val explicitConstructor = bodyStmts.collectFirst {
+      case method: PhpMethodDecl if method.name.name == ConstructorMethodName => method
     }
+    val promotedProperties = explicitConstructor.toList
+      .filter(_.isClassMethod)
+      .flatMap(_.params)
+      .filter(_.modifiers.nonEmpty)
+      .map(astForPromotedProperty)
 
-    val constructorAst =
-      explicitConstructorAst.orElse(Option.when(createDefaultConstructor)(defaultConstructorAst(classLike)))
+    val constructorAst = explicitConstructor
+      .map(astForConstructor)
+      .orElse(Option.when(createDefaultConstructor)(defaultConstructorAst(classLike)))
 
     val otherBodyStmts = bodyStmts.flatMap {
       case _: PhpConstStmt => Nil // Handled above
@@ -297,7 +303,7 @@ trait AstForTypesCreator(implicit withSchemaValidation: ValidationMode) { this: 
       case _ => // do nothing
     }
 
-    List(classConsts, properties, constructorAst, anonymousMethodAsts, otherBodyStmts).flatten
+    List(classConsts, properties, promotedProperties, constructorAst, anonymousMethodAsts, otherBodyStmts).flatten
   }
 
   private def codeForClassStmt(stmt: PhpClassLikeStmt, name: PhpNameExpr): String = {
@@ -338,7 +344,24 @@ trait AstForTypesCreator(implicit withSchemaValidation: ValidationMode) { this: 
       .withChild(finalModifier)
   }
 
+  private def astForPromotedProperty(param: PhpParam): Ast = {
+    val paramName   = PhpNameExpr(param.name, param.attributes)
+    val initializer = PhpVariable(paramName, param.attributes)
+    val modifiers   =
+      if (PhpModifiers.containsAccessModifier(param.modifiers)) param.modifiers
+      else ModifierTypes.PUBLIC :: param.modifiers
+    astForConstOrStaticOrFieldValue(
+      param,
+      param.name,
+      s"$$${param.name}",
+      Some(initializer),
+      scope.addFieldInitToScope,
+      param.paramType.map(_.name).getOrElse(Defines.Any)
+    ).withChildren(modifiers.map(modifierNode(param, _)).map(Ast(_)))
+  }
+
   private def astsForPropertyStmt(stmt: PhpPropertyStmt): List[Ast] = {
+    val typeFullName = stmt.typeName.map(_.name).getOrElse(Defines.Any)
     stmt.variables.map { varDecl =>
       val modifiers    = stmt.modifiers
       val modifierAsts = modifiers.map(modifierNode(stmt, _)).map(Ast(_))
@@ -347,9 +370,23 @@ trait AstForTypesCreator(implicit withSchemaValidation: ValidationMode) { this: 
       val ast  = if (modifiers.contains(ModifierTypes.STATIC)) {
         // A static member belongs to a class, not an instance
         val memberCode = s"static $$$name"
-        astForConstOrStaticOrFieldValue(stmt, name, memberCode, varDecl.defaultValue, scope.addConstOrStaticInitToScope)
+        astForConstOrStaticOrFieldValue(
+          stmt,
+          name,
+          memberCode,
+          varDecl.defaultValue,
+          scope.addConstOrStaticInitToScope,
+          typeFullName
+        )
       } else {
-        astForConstOrStaticOrFieldValue(stmt, name, s"$$$name", varDecl.defaultValue, scope.addFieldInitToScope)
+        astForConstOrStaticOrFieldValue(
+          stmt,
+          name,
+          s"$$$name",
+          varDecl.defaultValue,
+          scope.addFieldInitToScope,
+          typeFullName
+        )
       }
 
       ast.withChildren(modifierAsts)
@@ -361,9 +398,10 @@ trait AstForTypesCreator(implicit withSchemaValidation: ValidationMode) { this: 
     name: String,
     code: String,
     value: Option[PhpExpr],
-    addToScope: (PhpNode, NewMember, PhpExpr) => Unit
+    addToScope: (PhpNode, NewMember, PhpExpr) => Unit,
+    typeFullName: String = Defines.Any
   ): Ast = {
-    val member = memberNode(originNode, name, code, Defines.Any)
+    val member = memberNode(originNode, name, code, typeFullName)
 
     value match {
       case Some(v) =>
