@@ -122,6 +122,22 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
     else super.visitIdentifierAssignedToCall(i, c)
   }
 
+  private def isBoundInstanceReceiver(base: Identifier): Boolean =
+    base.refsTo.collectAll[MethodParameterIn].exists { parameter =>
+      parameter.index == 0 && parameter.method == base.method &&
+      !parameter._refIn.collectAll[Identifier].exists { reference =>
+        reference.argumentIndex == 1 && reference.inCall.isAssignment.nonEmpty
+      }
+    }
+
+  override protected def getReceiverFieldLoadTypes(fieldAccess: FieldAccess): Set[String] = {
+    fieldAccess.argument(1) match {
+      case base: Identifier if base.name == "self" && !isBoundInstanceReceiver(base) =>
+        Set.empty
+      case _ => super.getReceiverFieldLoadTypes(fieldAccess)
+    }
+  }
+
   override def getFieldLoadTypes(fa: FieldAccess): Set[String] = {
     val fieldParents = getFieldParents(fa)
     fa.astChildren.l match {
