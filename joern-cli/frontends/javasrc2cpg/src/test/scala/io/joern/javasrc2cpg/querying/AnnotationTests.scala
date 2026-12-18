@@ -5,6 +5,14 @@ import io.shiftleft.codepropertygraph.generated.nodes.*
 import io.shiftleft.semanticcpg.language.*
 
 class AnnotationTests extends JavaSrcCode2CpgFixture {
+  "source discovery" should {
+    "include Java packages named out" in {
+      val filename = "src/main/java/demo/out/Adapter.java"
+      val cpg = code("package demo.out; class Adapter {}", filename)
+      cpg.file.name.l should contain(filename.replace('/', java.io.File.separatorChar))
+    }
+  }
+
   "an annotation declaration with members" should {
     val cpg = code("""
         |public @interface Test {
