@@ -79,6 +79,32 @@ class ImportTests extends GoCodeToCpgSuite {
     }
   }
 
+  "imports of a package with a different directory name" should {
+    val cpg = code(
+      """package main
+        |import "example.invalid/test/settings"
+        |func main() { _ = prefs.Value }
+        |""".stripMargin,
+      "main.go"
+    ).moreCode(
+      """package main
+        |import settings "example.invalid/test/settings"
+        |func explicit() { _ = settings.Value }
+        |""".stripMargin,
+      "explicit.go"
+    ).moreCode(
+      """package prefs
+        |var Value = "example"
+        |""".stripMargin,
+      "settings/prefs.go"
+    ).moreCode("module example.invalid/test\n\ngo 1.22\n", "go.mod")
+
+    "use the declared name for the implicit import and preserve the explicit alias" in {
+      cpg.imports.where(_.file.nameExact("main.go")).importedAs.l shouldBe List("prefs")
+      cpg.imports.where(_.file.nameExact("explicit.go")).importedAs.l shouldBe List("settings")
+    }
+  }
+
   "external package import sample" should {
     val cpg = code("""
         |package main
