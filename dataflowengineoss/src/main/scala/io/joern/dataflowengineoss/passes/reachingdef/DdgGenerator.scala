@@ -1,6 +1,6 @@
 package io.joern.dataflowengineoss.passes.reachingdef
 
-import io.joern.dataflowengineoss.{firstIdentifierFromCapturedScopes, globalFromLiteral}
+import io.joern.dataflowengineoss.{globalFromLiteral, identifierToFirstUsages}
 import io.joern.dataflowengineoss.queryengine.AccessPathUsage.toTrackedBaseAndAccessPathSimple
 import io.joern.dataflowengineoss.semanticsloader.Semantics
 import io.shiftleft.codepropertygraph.generated.nodes.*
@@ -168,16 +168,9 @@ class DdgGenerator(semantics: Semantics) {
     }
 
     def addEdgesToCapturedIdentifiersAndParameters(): Unit = {
-      val firstUsesByDeclaration = mutable.Map.empty[Declaration, List[Identifier]]
-
-      def capturedUses(identifier: Identifier): Iterator[Identifier] =
-        identifier.refsTo.flatMap { declaration =>
-          firstUsesByDeclaration.getOrElseUpdate(declaration, firstIdentifierFromCapturedScopes(declaration))
-        }
-
       val identifierDestPairs =
         method._identifierViaContainsOut.flatMap { identifier =>
-          capturedUses(identifier).map(usage => (identifier, usage))
+          identifierToFirstUsages(identifier).map(usage => (identifier, usage))
         }.l
 
       identifierDestPairs
@@ -201,7 +194,7 @@ class DdgGenerator(semantics: Semantics) {
           .l
       globalIdentifiers
         .foreach { global =>
-          capturedUses(global).foreach { identifier =>
+          identifierToFirstUsages(global).map { identifier =>
             addEdge(global, identifier, nodeToEdgeLabel(global))
           }
         }

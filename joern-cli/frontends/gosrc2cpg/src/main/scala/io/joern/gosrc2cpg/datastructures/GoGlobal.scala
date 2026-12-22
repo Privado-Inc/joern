@@ -23,7 +23,6 @@ class GoGlobal {
     * In above sample as the package name `fpkg` is different from `lib` this one will be cached in the map
     */
   val aliasToNameSpaceMapping: ConcurrentHashMap[String, String] = new ConcurrentHashMap()
-  private val declaredPackageNamesByNamespace                    = new ConcurrentHashMap[String, String]()
 
   /** This map will record the Type FullName of Struct Type defined for Lambda Expression along with return type
     * fullname against the lambda signature.
@@ -36,11 +35,7 @@ class GoGlobal {
 
   val nameSpaceMetaDataMap: ConcurrentHashMap[String, NameSpaceMetaData] = new ConcurrentHashMap()
 
-  def declaredPackageName(namespace: String): Option[String] =
-    Option(declaredPackageNamesByNamespace.get(namespace))
-
   def recordAliasToNamespaceMapping(alias: String, namespace: String): Unit = synchronized {
-    declaredPackageNamesByNamespace.putIfAbsent(namespace, alias)
     val existingVal = aliasToNameSpaceMapping.putIfAbsent(alias, namespace)
     // NOTE: !namespace.startsWith(mainModule.get) this check will not add the mapping for main source code imports.
     // This will make sure to add the entry in CacheBuilder, which in turn creates the required Package level TypeDecl AST structure as well.
