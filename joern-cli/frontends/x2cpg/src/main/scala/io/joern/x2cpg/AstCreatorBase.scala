@@ -90,8 +90,8 @@ abstract class AstCreatorBase[Node, NodeProcessor](filename: String)(implicit va
 
   /** Assigns monotonically increasing `argumentIndex` values to a sequence of argument ASTs.
     *
-    * Only AST roots that implement `ExpressionNew` are updated; other roots are silently skipped. Indices start at
-    * `start` (default 1) and increment by 1 per argument.
+    * Rootless ASTs do not occupy a position. Each existing root advances the index, and roots implementing
+    * `ExpressionNew` receive that index. Indices start at `start` (default 1).
     *
     * @param arguments
     *   ordered list of argument ASTs whose roots will be updated
@@ -99,11 +99,10 @@ abstract class AstCreatorBase[Node, NodeProcessor](filename: String)(implicit va
     *   first argument index to assign (default 1)
     */
   def setArgumentIndices(arguments: Seq[Ast], start: Int = 1): Unit = {
-    arguments.zipWithIndex.foreach { case (ast, i) =>
-      ast.root match {
-        case Some(x: ExpressionNew) => x.argumentIndex = start + i
-        case _                      => // do nothing
-      }
+    arguments.iterator.flatMap(_.root).zipWithIndex.foreach {
+      case (expression: ExpressionNew, index) =>
+        expression.argumentIndex = start + index
+      case _ => ()
     }
   }
 
