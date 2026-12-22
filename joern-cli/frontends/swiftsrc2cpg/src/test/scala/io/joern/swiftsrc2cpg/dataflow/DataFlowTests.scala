@@ -44,13 +44,13 @@ class DataFlowTests extends DataFlowCodeToCpgSuite {
       implicit val callResolver: NoResolve.type = NoResolve
       val source                                = cpg.identifier
       val sink                                  = cpg.call.name("free").argument.codeExact("p")
-      sink.reachableByFlows(source).l.map(flowToResultPairs).distinct.size shouldBe 3
+      sink.reachableByFlows(source).l.map(flowToResultPairs).distinct.size shouldBe 4
     }
 
     "find flows to `free`" in {
       val source = cpg.identifier
       val sink   = cpg.call.name("free")
-      sink.reachableByFlows(source).l.map(flowToResultPairs).distinct.size shouldBe 3
+      sink.reachableByFlows(source).l.map(flowToResultPairs).distinct.size shouldBe 4
     }
 
     "find flows from identifiers to return values of `flow`" in {
