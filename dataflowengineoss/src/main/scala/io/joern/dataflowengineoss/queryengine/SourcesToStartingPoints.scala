@@ -226,33 +226,11 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
 
   private def withFieldAndIndexAccesses(nodes: List[CfgNode]): List[CfgNode] =
     nodes.flatMap {
-      case identifier: Identifier if identifier.isArgument.nonEmpty =>
-        identifier :: implicitReceiverOfSameUse(identifier)
       case moduleVar: Identifier if moduleVar.isModuleVariable =>
         moduleVar :: moduleVariableToFirstUsagesAcrossProgram(moduleVar)
       case identifier: Identifier => identifier :: fieldAndIndexAccesses(identifier)
       case x                      => x :: Nil
     }
-
-  // A member call can represent one receiver read both in the member lookup and as its implicit argument.
-  private def implicitReceiverOfSameUse(identifier: Identifier): List[Identifier] = {
-    lazy val declarations = identifier.refsTo.toSet
-    identifier.inCall
-      .nameExact(Operators.fieldAccess, Operators.indexAccess)
-      .where(_.argument(1).filter(_ == identifier))
-      .flatMap(_._receiverIn)
-      .collectAll[Call]
-      .argument
-      .argumentIndex(0)
-      .isIdentifier
-      .filter { receiver =>
-        receiver.name == identifier.name &&
-        identifier.lineNumber.nonEmpty && receiver.lineNumber == identifier.lineNumber &&
-        identifier.columnNumber.nonEmpty && receiver.columnNumber == identifier.columnNumber &&
-        receiver.refsTo.exists(declarations.contains)
-      }
-      .l
-  }
 
   private def fieldAndIndexAccesses(identifier: Identifier): List[CfgNode] =
     identifier.method._identifierViaContainsOut

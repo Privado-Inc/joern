@@ -109,7 +109,7 @@ trait CommonCacheBuilder(implicit withSchemaValidation: ValidationMode) { this: 
         aliasToNameSpaceMapping.put(importedAs, importedEntity)
         (importedEntity, importedAs)
       case _ =>
-        val derivedImportedAs = goGlobal.declaredPackageName(importedEntity).getOrElse(importedEntity.split("/").last)
+        val derivedImportedAs = importedEntity.split("/").last
         aliasToNameSpaceMapping.put(derivedImportedAs, importedEntity)
         (importedEntity, derivedImportedAs)
     }
