@@ -2,7 +2,7 @@ package io.joern.x2cpg.passes.callgraph
 
 import io.shiftleft.codepropertygraph.generated.Cpg
 import io.shiftleft.codepropertygraph.generated.nodes.Identifier
-import io.shiftleft.codepropertygraph.generated.{EdgeTypes, PropertyNames}
+import io.shiftleft.codepropertygraph.generated.{EdgeTypes, Languages, PropertyNames}
 import io.shiftleft.passes.CpgPass
 import io.shiftleft.semanticcpg.language.*
 
@@ -14,11 +14,12 @@ import io.shiftleft.semanticcpg.language.*
   */
 class NaiveCallLinker private[x2cpg] (cpg: Cpg, allowUnverifiedReceivers: Boolean) extends CpgPass(cpg) {
 
-  def this(cpg: Cpg) = this(cpg, allowUnverifiedReceivers = true)
+  // Python's type recovery checks receiver bindings. Name-only linking must not reintroduce a shadowed import.
+  def this(cpg: Cpg) = this(cpg, allowUnverifiedReceivers = !cpg.metaData.language.contains(Languages.PYTHONSRC))
 
   override def run(dstGraph: DiffGraphBuilder): Unit = {
     val methodNameToNode = cpg.method.toList.groupBy(_.name)
-    val calls = cpg.call.filter { call =>
+    val calls            = cpg.call.filter { call =>
       call.outE(EdgeTypes.CALL).isEmpty && (allowUnverifiedReceivers || call.receiver.forall {
         case identifier: Identifier => identifier.name == call.name
         case _                      => false

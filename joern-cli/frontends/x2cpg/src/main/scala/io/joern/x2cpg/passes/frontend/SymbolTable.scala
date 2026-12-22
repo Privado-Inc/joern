@@ -59,6 +59,10 @@ case class CollectionVar(override val identifier: String, idx: String) extends L
   */
 case class CallAlias(override val identifier: String, receiverName: Option[String] = None) extends LocalKey(identifier)
 
+/** Binding-aware keys used when a local receiver must stay distinct from a same-named import. */
+case class BoundLocal(override val identifier: String, declarationId: Long)        extends LocalKey(identifier)
+case class BoundReceiverCall(override val identifier: String, declarationId: Long) extends LocalKey(identifier)
+
 /** A thread-safe symbol table that can represent multiple types per symbol. Each node in an AST gets converted to an
   * [[SBKey]] which gives contextual information to identify an AST entity. Each value in this table represents a set of
   * types that the key could be in a flow-insensitive manner.
