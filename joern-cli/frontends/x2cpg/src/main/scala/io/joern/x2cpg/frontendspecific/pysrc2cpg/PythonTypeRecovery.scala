@@ -42,6 +42,7 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
       case call: Call =>
         directReceiver(call)
           .flatMap(shadowedImportBinding)
+          .orElse(fieldReceiver(call).map(_.id))
           .map(id => BoundReceiverCall(call.name, id))
           .orElse(SBKey.fromNodeToLocalKey(call))
       case local: Local =>
@@ -227,6 +228,9 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
   private def directReceiver(call: Call): Option[Identifier] =
     call.argument.argumentIndex(0).isIdentifier.headOption
 
+  private def fieldReceiver(call: Call): Option[Call] =
+    call.argument.argumentIndex(0).isCall.nameExact(Operators.fieldAccess).headOption
+
   // The direct receiver lookup handles module imports. From-imported members keep their existing resolution.
   private lazy val moduleImports = receiverImports.flatMap { case (name, imports) =>
     val modules = imports.filter { case (assignment, _) =>
@@ -259,7 +263,7 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
     )
 
   override protected def allowUnqualifiedCallAlias(call: Call): Boolean =
-    directReceiver(call).forall(shadowedImportBinding(_).isEmpty)
+    fieldReceiver(call).isEmpty && directReceiver(call).forall(shadowedImportBinding(_).isEmpty)
 
   private def scopedReceiverTypes(receiver: Identifier): Set[String] =
     symbolTable.get(receiver) ++ receiver.refsTo.collectAll[MethodParameterIn].flatMap(_.getKnownTypes)
@@ -317,7 +321,10 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
     case "<operator>.tupleLiteral" => Set(s"${Constants.builtinPrefix}tuple")
     case "<operator>.dictLiteral"  => Set(s"${Constants.builtinPrefix}dict")
     case "<operator>.setLiteral"   => Set(s"${Constants.builtinPrefix}set")
-    case _                         => super.getTypesFromCall(c)
+    case _ if isConstructor(c) && !symbolTable.contains(c) && directReceiver(c).exists(symbolTable.contains) =>
+      setCallMethodFullNameFromBase(c)
+      super.getTypesFromCall(c)
+    case _ => super.getTypesFromCall(c)
   }
 
   override def getFieldParents(fa: FieldAccess): Set[String] = {

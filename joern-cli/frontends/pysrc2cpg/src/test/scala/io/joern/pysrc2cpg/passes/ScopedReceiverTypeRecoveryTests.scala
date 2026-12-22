@@ -7,15 +7,23 @@ import io.shiftleft.semanticcpg.language.*
 import io.shiftleft.semanticcpg.layers.LayerCreatorContext
 
 class ScopedReceiverTypeRecoveryTests extends PySrc2CpgFixture(withOssDataflow = false, withPostProcessing = false) {
-  "calls whose receiver shares an imported name" should {
+  "Python receiver recovery" should {
     lazy val cpg = {
       val graph = code("""
       |import urllib.request as web
       |import requests as http
+      |import httpx
       |
       |class LocalClient:
       |    def get(self, url):
       |        return url
+      |
+      |class Service:
+      |    def __init__(self):
+      |        self.client = httpx.Client()
+      |
+      |    def run(self, url):
+      |        return self.client.get(url)
       |
       |def imported(url):
       |    web.urlopen(url)
@@ -74,6 +82,11 @@ class ScopedReceiverTypeRecoveryTests extends PySrc2CpgFixture(withOssDataflow =
       inside(cpg.method.nameExact("rebound_client").ast.isCall.nameExact("get").methodFullName.l) {
         case List(fullName) => fullName should endWith("LocalClient.get")
       }
+    }
+
+    "resolve an instance receiver using its member's constructor" in {
+      cpg.method.nameExact("run").ast.isCall.nameExact("get").methodFullName.l shouldBe
+        List("httpx.py:<module>.Client.<returnValue>.get")
     }
   }
 }
