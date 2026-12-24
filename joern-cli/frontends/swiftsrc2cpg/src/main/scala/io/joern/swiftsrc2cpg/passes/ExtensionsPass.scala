@@ -236,12 +236,13 @@ class ExtensionsPass(
     *     - fixes argument indices/orders and ensures `RECEIVER`, `AST`, and `ARGUMENT` edges are consistent
     *     - removes intermediate `fieldAccess` and member identifier nodes/edges that are no longer needed
     */
+  @scala.annotation.nowarn("cat=deprecation")
   private def handleMemberPropertySetterCalls(diffGraph: DiffGraphBuilder): Unit = {
     if (memberPropertyMapping.isEmpty) return
     for {
       assignmentCall      <- cpg.assignment
       sourceNode          <- assignmentCall.source
-      fieldAccess         <- assignmentCall.target.start.isCall.isFieldAccess
+      fieldAccess         <- assignmentCall.target.fieldAccess
       baseNode            <- fieldAccess.arguments(1).headOption
       fieldIdentifierNode <- fieldAccess.arguments(2).headOption
       baseFullName        <- typeFullNameOf(baseNode)
