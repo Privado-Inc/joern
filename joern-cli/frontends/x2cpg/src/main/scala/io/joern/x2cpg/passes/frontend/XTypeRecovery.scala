@@ -1146,7 +1146,7 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
   }
 
   protected def setTypeForFieldAccess(fieldAccess: Call, i: Identifier, f: FieldIdentifier): Unit = {
-    val idHints   = getReceiverIdentifierTypes(i)
+    val idHints   = if (symbolTable.contains(i)) symbolTable.get(i) else symbolTable.get(CallAlias(i.name))
     val callTypes = symbolTable.get(fieldAccess)
     persistType(i, idHints)
     persistType(fieldAccess, callTypes)
@@ -1160,7 +1160,7 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
   }
 
   protected def setTypeForDynamicDispatchCall(call: Call, i: Identifier): Unit = {
-    val idHints   = getReceiverIdentifierTypes(i)
+    val idHints   = if (symbolTable.contains(i)) symbolTable.get(i) else symbolTable.get(CallAlias(i.name))
     val callTypes = symbolTable.get(call)
     persistType(i, idHints)
     if (callTypes.isEmpty && !call.name.startsWith("<operator>"))
@@ -1170,9 +1170,6 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
       persistType(call, callTypes)
     }
   }
-
-  protected def getReceiverIdentifierTypes(receiver: Identifier): Set[String] =
-    if (symbolTable.contains(receiver)) symbolTable.get(receiver) else symbolTable.get(CallAlias(receiver.name))
 
   protected def setTypeForStaticDispatchCall(call: Call, i: Identifier): Unit = {
     // TODO: Should it have special handling?
@@ -1186,7 +1183,7 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
   }
 
   protected def setTypeForIdentifierAssignedToCall(call: Call, i: Identifier, c: Call): Unit = {
-    val idTypes   = getReceiverIdentifierTypes(i)
+    val idTypes   = if (symbolTable.contains(i)) symbolTable.get(i) else symbolTable.get(CallAlias(i.name))
     val callTypes = symbolTable.get(c)
     persistType(call, callTypes)
     if (idTypes.nonEmpty || callTypes.nonEmpty) {
