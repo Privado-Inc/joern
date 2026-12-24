@@ -1020,7 +1020,6 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
   /** Using an entry from the symbol table, will queue the CPG modification to persist the recovered type information.
     */
   protected def setTypeInformation(): Unit = {
-    val fieldAccessReceivers = mutable.ArrayBuffer.empty[Call]
     cu.ast
       .collect {
         case n: Local                                       => n
@@ -1028,11 +1027,6 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
         case n: Expression                                  => n
         case n: MethodParameterIn if state.isFinalIteration => n
         case n: MethodReturn if state.isFinalIteration      => n
-      }
-      .tapEach {
-        case access: Call if access.name == Operators.fieldAccess && access.receivedCall.nonEmpty =>
-          fieldAccessReceivers.addOne(access)
-        case _ =>
       }
       .foreach {
         case x: Local if symbolTable.contains(x) => storeNodeTypeInfo(x, symbolTable.get(x).toSeq)
@@ -1061,10 +1055,10 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
           setTypeInformationForRecCall(x, x.inCall.headOption, x.inCall.argument.l)
         case x: Call if x.argument.headOption.exists(symbolTable.contains) =>
           setTypeInformationForRecCall(x, Option(x), x.argument.l)
+        case x: Call if x.name == Operators.fieldAccess =>
+          setTypeInformationForFieldAccessReceiver(x)
         case _ =>
       }
-    // Generic propagation can write hints for the same call, so persist the receiver-chain hints last.
-    fieldAccessReceivers.foreach(setTypeInformationForFieldAccessReceiver)
     // Set types in an atomic way
     newTypesForMembers.foreach { case (m, ts) => storeDefaultTypeInfo(m, ts.toSeq) }
   }
@@ -1088,8 +1082,6 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
       case _ => None
     }
 
-  protected def getReceiverFieldLoadTypes(fieldAccess: FieldAccess): Set[String] = getFieldLoadTypes(fieldAccess)
-
   /** Sets the type of a call whose receiver is a field access chain `a.b.c.d` that is not based on a temporary
     * variable. The types of `a.b` are determined as for a field load and then followed along the field name `c`.
     */
@@ -1098,7 +1090,7 @@ abstract class RecoverForXCompilationUnit[CompilationUnitType <: AstNode](
       call                      <- receiver.receivedCall
       (firstAccess, fieldNames) <- unpackFieldAccessChain(receiver) if fieldNames.nonEmpty
     } {
-      val instanceTypes = fieldNames.init.foldLeft(getReceiverFieldLoadTypes(firstAccess)) { (types, field) =>
+      val instanceTypes = fieldNames.init.foldLeft(getFieldLoadTypes(firstAccess)) { (types, field) =>
         types.flatMap { baseType =>
           val memberTypes = typeDeclIterator(baseType).member
             .nameExact(field)
