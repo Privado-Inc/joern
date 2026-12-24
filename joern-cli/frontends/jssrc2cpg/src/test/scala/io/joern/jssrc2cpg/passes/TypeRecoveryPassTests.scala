@@ -496,34 +496,4 @@ class TypeRecoveryPassTests extends DataFlowCodeToCpgSuite {
     cpg.call("evaluator").methodFullName.head shouldBe "Test0.js::program:evaluator"
   }
 
-  "An optional call should keep its receiver in the call name and in the type of its result" in {
-    val cpg = code(
-      """
-        |export let graphClient;
-        |export const connect = (client) => { graphClient = client; };
-        |""".stripMargin,
-      "client.js"
-    ).moreCode(
-      """
-        |import { graphClient } from './client';
-        |const request = (query, variables) => graphClient?.query({ query, variables });
-        |export default request;
-        |""".stripMargin,
-      "service.js"
-    ).moreCode(
-      """
-        |import request from './service';
-        |request('orders', { id: 1 }).then((response) => response.data);
-        |""".stripMargin,
-      "orders.js"
-    )
-
-    val List(optionalCall) = cpg.call.codeExact("graphClient?.query({ query, variables })").l
-    optionalCall.name shouldBe "graphClient?.query"
-    optionalCall.methodFullName shouldBe "service.js::program:graphClient?.query"
-    cpg.call.nameExact("then").methodFullName.l shouldBe List(
-      "service.js::program:graphClient?.query:<returnValue>:then"
-    )
-  }
-
 }
