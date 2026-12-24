@@ -21,7 +21,8 @@ class ImportsPass(cpg: Cpg) extends XImportsPass(cpg) {
 
   override protected def importCallToPart(call: Call): Iterator[(Call, Assignment)] = {
     if (call.arguments(1).nonEmpty) {
-      call.inCall.isAssignment.codeNot("var .*").map(assignment => (call, assignment))
+      // The import can be part of a longer expression, for example `const s3 = new (require('aws-sdk').S3)()`
+      call.inAstMinusLeaf.isCall.isAssignment.codeNot("var .*").map(assignment => (call, assignment))
     } else {
       Iterator.empty
     }

@@ -44,6 +44,15 @@ class ImportsPassTests extends Code2CpgFixture(() => new TestCpgWithoutDataFlow(
       source shouldBe call
     }
 
+    "create IMPORT node for a require inside a longer expression" in {
+      val cpg = code("""
+        |const s3 = new (require('aws-sdk').S3)();
+        |""".stripMargin)
+      val List(x) = cpg.imports.l
+      x.importedEntity shouldBe Option("aws-sdk")
+      x.importedAs shouldBe Option("s3")
+    }
+
     "have the correct line and column numbers for the IMPORT node" in {
       val cpg = code("""
         |var barOrBaz = require('./bar.js');

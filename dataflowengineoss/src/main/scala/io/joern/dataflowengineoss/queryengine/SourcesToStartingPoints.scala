@@ -2,7 +2,7 @@ package io.joern.dataflowengineoss.queryengine
 
 import io.joern.dataflowengineoss.globalFromLiteral
 import io.joern.x2cpg.Defines
-import io.shiftleft.codepropertygraph.generated.{Cpg, Languages}
+import io.shiftleft.codepropertygraph.generated.Cpg
 import io.shiftleft.codepropertygraph.generated.nodes.*
 import io.shiftleft.semanticcpg.language.*
 import io.shiftleft.semanticcpg.language.operatorextension.allAssignmentTypes
@@ -146,7 +146,7 @@ class SourceToStartingPointsInMethod(
 
   private def usageInOtherClasses(method: Method, usageInputs: List[UsageInput]): List[StartingPointWithSource] = {
     usageInputs.flatMap { case UsageInput(src, typeDecl, astNode) =>
-      method.call.isFieldAccess
+      method.ast.isCall.isFieldAccess
         .or(
           _.argument(1).isIdentifier.typeFullNameExact(typeDecl.fullName),
           _.argument(1).isTypeRef.typeFullNameExact(typeDecl.fullName)
@@ -276,7 +276,8 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
         val fieldIdentifiers = method.ast.isFieldIdentifier.sortBy(field => (field.lineNumber, field.columnNumber)).l
         fieldIdentifiers
           .canonicalNameExact(fieldIdentifier.canonicalName)
-          .inCall
+          .inAstMinusLeaf
+          .isCall
           .isFieldAccess
           // TODO `isIdentifier` seems to limit us here, e.g it does not deal with nested field accesses
           .where(_.argument(1).isIdentifier.or(_.nameExact("this", "self"), _.typeFullNameExact(typeDecl.fullName)))
@@ -290,11 +291,12 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
     val identifiers      = method._identifierViaContainsOut.l
     val identifierUsages = identifiers.nameExact(name).takeWhile(notLeftHandOfAssignment).l
     val fieldIdentifiers =
-      method.call.isFieldAccess.fieldIdentifier.sortBy(field => (field.lineNumber, field.columnNumber)).l
+      method.ast.isCall.isFieldAccess.fieldIdentifier.sortBy(field => (field.lineNumber, field.columnNumber)).l
     val thisRefs          = Seq("this", "self") ++ method.typeDecl.name.headOption.toList
     val fieldAccessUsages = fieldIdentifiers.isFieldIdentifier
       .canonicalNameExact(name)
-      .inCall
+      .inAstMinusLeaf
+      .isCall
       .isFieldAccess
       .where(_.argument(1).codeExact(thisRefs*))
       .takeWhile(notLeftHandOfAssignment)
@@ -303,15 +305,11 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
   }
 
   /** For a literal, determine if it is used in the initialization of any member variables. Return list of initialized
-    * members. An initialized member is either an identifier or a field-identifier.
+    * members. An initialized member is either an identifier or a field-identifier. The literal can be anywhere in the
+    * assigned value, for example in `this.api = factory.create("https://...")`.
     */
   private def literalToInitializedMembers(lit: Literal): List[CfgNode] = {
-    // Python clients often set `self.url = os.getenv("URL", "https://...")` or `self.url = f"https://.../{account}"`.
-    val anywhereInValue = Cpg(lit.graph).metaData.language.contains(Languages.PYTHONSRC)
-    val assignments     =
-      if (anywhereInValue) lit.inAstMinusLeaf.isCall.isAssignment
-      else lit.inCall.isAssignment
-    assignments
+    lit.inAstMinusLeaf.isCall.isAssignment
       .or(
         _.method.nameExact(Defines.StaticInitMethodName, Defines.ConstructorMethodName, "__init__"),
         // in language such as Python, where assignments for members can be directly under a type decl
