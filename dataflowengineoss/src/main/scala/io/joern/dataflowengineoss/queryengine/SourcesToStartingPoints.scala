@@ -341,8 +341,8 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
     identifier.start.argumentIndex(1).where(_.inAssignment).l
   }
 
-  protected def notLeftHandOfAssignment(x: Expression): Boolean = {
-    !(x.argumentIndex == 1 && x.inCall.exists(y => allAssignmentTypes.contains(y.name)))
+  protected def notLeftHandOfAssignment(expr: Expression): Boolean = {
+    !(expr.argumentIndex == 1 && expr.inCall.exists(call => allAssignmentTypes.contains(call.name)))
   }
 
   private def targetsToClassIdentifierPair(targets: List[AstNode], src: StoredNode): List[UsageInput] = {
