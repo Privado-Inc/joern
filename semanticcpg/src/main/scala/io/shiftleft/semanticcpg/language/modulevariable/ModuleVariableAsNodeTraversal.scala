@@ -35,7 +35,10 @@ class ModuleVariableAsFieldIdentifierTraversal(traversal: Iterator[FieldIdentifi
   def moduleVariables: Iterator[OpNodes.ModuleVariable] = {
     traversal.flatMap { fieldIdentifier =>
       {
-        val types = fieldIdentifier.inCall.isFieldAccess.argument(1).isIdentifier.typeFullName.toSeq
+        val types =
+          fieldIdentifier.inFieldAccess.argument(1).isIdentifier.typeFullName.toSeq: @scala.annotation.nowarn(
+            "cat=deprecation"
+          )
 
         Cpg(fieldIdentifier.graph).method
           .fullNameExact(types*)

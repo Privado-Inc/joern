@@ -2,15 +2,12 @@ package io.joern.x2cpg.frontendspecific.pysrc2cpg
 
 import io.joern.x2cpg.Defines
 import io.joern.x2cpg.passes.frontend.*
-import io.joern.x2cpg.passes.frontend.XTypeRecovery.AllNodeTypesFromNodeExt
 import io.shiftleft.codepropertygraph.generated.nodes.*
-import io.shiftleft.codepropertygraph.generated.{ControlStructureTypes, Cpg, DiffGraphBuilder, Operators, PropertyNames}
+import io.shiftleft.codepropertygraph.generated.{Cpg, DiffGraphBuilder, Operators, PropertyNames}
 import io.shiftleft.semanticcpg.language.*
 import io.shiftleft.semanticcpg.language.importresolver.*
 import io.shiftleft.semanticcpg.language.operatorextension.OpNodes
 import io.shiftleft.semanticcpg.language.operatorextension.OpNodes.FieldAccess
-
-import scala.collection.mutable
 
 private class PythonTypeRecovery(cpg: Cpg, state: XTypeRecoveryState, iteration: Int)
     extends XTypeRecovery[File](cpg, state, iteration) {
@@ -36,20 +33,8 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
     */
   override protected def fromNodeToLocalKey(node: AstNode): Option[LocalKey] =
     node match {
-      case n: Method     => Option(CallAlias(n.name, Option("self")))
-      case i: Identifier =>
-        shadowedImportBinding(i).map(id => BoundLocal(i.name, id)).orElse(SBKey.fromNodeToLocalKey(i))
-      case call: Call =>
-        directReceiver(call)
-          .flatMap(shadowedImportBinding)
-          .orElse(fieldReceiver(call).map(_.id))
-          .map(id => BoundReceiverCall(call.name, id))
-          .orElse(SBKey.fromNodeToLocalKey(call))
-      case local: Local =>
-        separateImportBinding(local, local.name).orElse(SBKey.fromNodeToLocalKey(local))
-      case parameter: MethodParameterIn =>
-        separateImportBinding(parameter, parameter.name).orElse(SBKey.fromNodeToLocalKey(parameter))
-      case _ => SBKey.fromNodeToLocalKey(node)
+      case n: Method => Option(CallAlias(n.name, Option("self")))
+      case _         => SBKey.fromNodeToLocalKey(node)
     }
 
   override def visitImport(i: Import): Unit = {
@@ -137,172 +122,6 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
     else super.visitIdentifierAssignedToCall(i, c)
   }
 
-  private lazy val nonInstanceMethods = cu.ast.isMethodRef
-    .filter { ref =>
-      Iterator.single(ref).inAstMinusLeaf.isCall.takeWhile(_.name != Operators.assignment).exists { wrapper =>
-        wrapper.astChildren.collectAll[Identifier].nameExact("classmethod", "staticmethod").nonEmpty
-      }
-    }
-    .methodFullName
-    .toSet
-
-  private lazy val capturedLocals =
-    cu.ast.collectAll[Local].filter(_.closureBindingId.isDefined).l.groupBy(_.closureBindingId)
-
-  private val bindingsByDeclaration = mutable.Map.empty[Declaration, Set[Declaration]]
-
-  private def bindingsOf(declaration: Declaration): Set[Declaration] =
-    bindingsByDeclaration.getOrElseUpdate(
-      declaration,
-      Iterator
-        .single(declaration)
-        .repeat(_.closureBinding.flatMap { capture =>
-          capturedLocals.getOrElse(capture.closureBindingId, Nil)
-        })(using _.emit.dedup)
-        .toSet
-    )
-
-  private lazy val receiverImports = importNodes
-    .flatMap { imported =>
-      for {
-        name       <- imported.importedAs.iterator
-        assignment <- imported.call.astParent.isCall.nameExact(Operators.assignment)
-        binding    <- assignment.argument.argumentIndex(1).isIdentifier.refsTo
-      } yield name -> (assignment, binding)
-    }
-    .l
-    .groupMap(_._1)(_._2)
-
-  private def writesTo(binding: Declaration): Iterator[Call] =
-    binding._refIn.collectAll[Identifier].flatMap { reference =>
-      reference.inCall.filter { call =>
-        call.name == "<operator>.delete" ||
-        (reference.argumentIndex == 1 && call.name.startsWith(Operators.assignment))
-      }
-    }
-
-  private def precedes(first: AstNode, second: AstNode): Option[Boolean] =
-    first.lineNumber.zip(second.lineNumber).flatMap { case (firstLine, secondLine) =>
-      if (firstLine == secondLine) first.columnNumber.zip(second.columnNumber).map(_ < _)
-      else Some(firstLine < secondLine)
-    }
-
-  private def mayWriteBefore(write: Call, base: Identifier): Boolean =
-    write.method != base.method || (
-      !Iterator.single(base).inAstMinusLeaf.contains(write) &&
-        (precedes(write, base).getOrElse(true) ||
-          Iterator
-            .single(write)
-            .inAstMinusLeaf
-            .isControlStructure
-            .controlStructureTypeExact(ControlStructureTypes.FOR, ControlStructureTypes.WHILE)
-            .exists(Iterator.single(base).inAstMinusLeaf.contains(_)))
-    )
-
-  private def isBoundInstanceReceiver(base: Identifier): Boolean =
-    base.refsTo.collectAll[MethodParameterIn].exists { parameter =>
-      parameter.index == 0 && parameter.method == base.method &&
-      !nonInstanceMethods.contains(parameter.method.fullName) &&
-      !bindingsOf(parameter).iterator.flatMap(writesTo).exists(mayWriteBefore(_, base))
-    }
-
-  private def matchingImports(base: Identifier, imports: List[(Call, Declaration)]): List[Call] = {
-    val references = base.refsTo.toSet
-    imports
-      .filter { case (assignment, declaration) =>
-        val bindings       = bindingsOf(declaration)
-        val relevantWrites = bindings.iterator.flatMap(writesTo).filter(mayWriteBefore(_, base))
-        val sameMethod     = assignment.method == base.method
-        val inScope        = Iterator.single(assignment).parentBlock.headOption.exists { block =>
-          if (sameMethod) Iterator.single(base).inAstMinusLeaf.contains(block)
-          else Iterator.single(block).inAstMinusLeaf.isControlStructure.isEmpty
-        }
-        references.exists(bindings.contains) && inScope &&
-        (!sameMethod || precedes(assignment, base).contains(true)) &&
-        relevantWrites.forall(_.argument.argumentIndex(2).isCall.nameExact(Operators.importCall).nonEmpty)
-      }
-      .map(_._1)
-      .distinct
-  }
-
-  private def directReceiver(call: Call): Option[Identifier] =
-    call.argument.argumentIndex(0).isIdentifier.headOption
-
-  private def fieldReceiver(call: Call): Option[Call] =
-    call.argument.argumentIndex(0).isCall.nameExact(Operators.fieldAccess).headOption
-
-  // The direct receiver lookup handles module imports. From-imported members keep their existing resolution.
-  private lazy val moduleImports = receiverImports.flatMap { case (name, imports) =>
-    val modules = imports.filter { case (assignment, _) =>
-      assignment.argument.argumentIndex(2).isCall.argument.code.headOption.contains("")
-    }
-    Option.when(modules.nonEmpty)(name -> modules)
-  }
-
-  private def separateImportBinding(declaration: Declaration, name: String): Option[LocalKey] =
-    moduleImports
-      .get(name)
-      .filterNot(_.exists { case (_, imported) =>
-        bindingsOf(imported).contains(declaration)
-      })
-      .map(_ => BoundLocal(name, declaration.id))
-
-  private val shadowedBindings = mutable.Map.empty[Identifier, Option[Long]]
-
-  private def shadowedImportBinding(receiver: Identifier): Option[Long] =
-    shadowedBindings.getOrElseUpdate(
-      receiver,
-      moduleImports.get(receiver.name).flatMap { imports =>
-        val assignment  = receiver.inCall.nameExact(Operators.assignment).filter(_ => receiver.argumentIndex == 1)
-        val bindsModule = assignment.headOption match {
-          case Some(write) => imports.exists(_._1 == write)
-          case None        => matchingImports(receiver, imports).nonEmpty
-        }
-        Option.unless(bindsModule)(receiver.refsTo.headOption.fold(receiver.id)(_.id))
-      }
-    )
-
-  override protected def allowUnqualifiedCallAlias(call: Call): Boolean =
-    fieldReceiver(call).isEmpty && directReceiver(call).forall(shadowedImportBinding(_).isEmpty)
-
-  private def scopedReceiverTypes(receiver: Identifier): Set[String] =
-    symbolTable.get(receiver) ++ receiver.refsTo.collectAll[MethodParameterIn].flatMap(_.getKnownTypes)
-
-  override protected def getReceiverIdentifierTypes(receiver: Identifier): Set[String] =
-    if (shadowedImportBinding(receiver).nonEmpty) scopedReceiverTypes(receiver)
-    else super.getReceiverIdentifierTypes(receiver)
-
-  override protected def visitIdentifierAssignedToCallRetVal(target: Identifier, call: Call): Set[String] = {
-    directReceiver(call) match {
-      case Some(receiver) if shadowedImportBinding(receiver).nonEmpty && !symbolTable.contains(call) =>
-        val methodNames = scopedReceiverTypes(receiver).map(createCallFromIdentifierTypeFullName(_, call.name)).toSeq
-        associateTypes(target, methodReturnValues(methodNames))
-      case _ => super.visitIdentifierAssignedToCallRetVal(target, call)
-    }
-  }
-
-  override protected def getReceiverFieldLoadTypes(fieldAccess: FieldAccess): Set[String] = {
-    fieldAccess.argumentOut.l match {
-      case List(base: Identifier, _) if base.name == "self" =>
-        if (isBoundInstanceReceiver(base)) super.getReceiverFieldLoadTypes(fieldAccess) else Set.empty
-      case List(base: Identifier, field: FieldIdentifier) if receiverImports.contains(base.name) =>
-        val imports     = matchingImports(base, receiverImports(base.name))
-        val moduleTypes = imports.iterator
-          .flatMap(_.argument.argumentIndex(2).isCall.tag)
-          .flatMap(EvaluatedImport.tagToEvaluatedImport)
-          .collect { case UnknownImport(path, _) => path }
-          .toSet
-        if (moduleTypes.nonEmpty) {
-          getInterproceduralTypes(getFieldName(fieldAccess), field.canonicalName, Set.empty, moduleTypes)
-        } else if (imports.nonEmpty) {
-          super.getReceiverFieldLoadTypes(fieldAccess)
-        } else {
-          Set.empty
-        }
-      case _ => super.getReceiverFieldLoadTypes(fieldAccess)
-    }
-  }
-
   override def getFieldLoadTypes(fa: FieldAccess): Set[String] = {
     val fieldParents = getFieldParents(fa)
     fa.astChildren.l match {
@@ -321,10 +140,7 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
     case "<operator>.tupleLiteral" => Set(s"${Constants.builtinPrefix}tuple")
     case "<operator>.dictLiteral"  => Set(s"${Constants.builtinPrefix}dict")
     case "<operator>.setLiteral"   => Set(s"${Constants.builtinPrefix}set")
-    case _ if isConstructor(c) && !symbolTable.contains(c) && directReceiver(c).exists(symbolTable.contains) =>
-      setCallMethodFullNameFromBase(c)
-      super.getTypesFromCall(c)
-    case _ => super.getTypesFromCall(c)
+    case _                         => super.getTypesFromCall(c)
   }
 
   override def getFieldParents(fa: FieldAccess): Set[String] = {
@@ -338,6 +154,9 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
       super.getFieldParents(fa)
     }
   }
+
+  // The name alone does not identify a method: `self.request()` may call an override in a subclass.
+  override protected def allowUnqualifiedCallAlias(call: Call): Boolean = false
 
   private def isPyString(s: String): Boolean =
     (s.startsWith("\"") || s.startsWith("'")) && (s.endsWith("\"") || s.endsWith("'"))

@@ -2,6 +2,7 @@ package io.joern.pysrc2cpg.dataflow
 
 import io.joern.dataflowengineoss.DefaultSemantics
 import io.joern.dataflowengineoss.language.toExtendedCfgNode
+import io.joern.dataflowengineoss.queryengine.{EngineConfig, EngineContext}
 import io.joern.dataflowengineoss.semanticsloader.{FlowSemantic, NilSemantics, NoCrossTaintSemantics, NoSemantics}
 import io.joern.dataflowengineoss.semanticsloader.FlowPath.{FlowMapping, PassThroughMapping}
 import io.joern.pysrc2cpg.testfixtures.PySrc2CpgFixture
@@ -12,6 +13,7 @@ import io.shiftleft.semanticcpg.language.*
 import java.io.File
 import scala.collection.immutable.List
 
+@scala.annotation.nowarn("cat=deprecation")
 class DataFlowTests extends PySrc2CpgFixture(withOssDataflow = true) {
 
   "intra-procedural" in {
@@ -569,7 +571,7 @@ class DataFlowTests extends PySrc2CpgFixture(withOssDataflow = true) {
         "models.py"
       )
 
-    val List(method: Method) = cpg.identifier.name("foo").inCall.isAssignment.source.isCall.callee.l
+    val List(method: Method) = cpg.identifier.name("foo").inAssignment.source.isCall.callee.l
     method.fullName shouldBe "models.py:<module>.Foo.__init__"
     val List(typeDeclFullName) = method.typeDecl.fullName.l
     typeDeclFullName shouldBe "models.py:<module>.Foo"
@@ -588,7 +590,7 @@ class DataFlowTests extends PySrc2CpgFixture(withOssDataflow = true) {
         "models.py"
       )
 
-    val List(method: Method) = cpg.identifier.name("foo").inCall.isAssignment.source.isCall.callee.l
+    val List(method: Method) = cpg.identifier.name("foo").inAssignment.source.isCall.callee.l
     method.fullName shouldBe "models.py:<module>.Foo.__init__"
     val List(typeDeclFullName) = method.typeDecl.fullName.l
     typeDeclFullName shouldBe "models.py:<module>.Foo"
@@ -879,6 +881,73 @@ class DataFlowTests extends PySrc2CpgFixture(withOssDataflow = true) {
     sink.reachableByFlows(source).map(flowToResultPairs).l shouldBe List(
       List(("x = 'foobar'", 3), ("bar.foo(Baz = x)", 4))
     )
+  }
+
+  "calls on the same member chain" should {
+    lazy val cpg = code("""
+        |import urllib.request
+        |
+        |first = urllib.request.Request("https://first.example.com")
+        |second = urllib.request.Request("https://second.example.com")
+        |response = urllib.request.urlopen(second)
+        |""".stripMargin)
+
+    def callsReachedBy(url: String) = {
+      val calls = cpg.call.nameExact("Request", "urlopen")
+      calls.reachableByFlows(cpg.literal(s".*$url.*")).map(_.elements.last).lineNumber.toSet
+    }
+
+    "not pass an argument of one call to the next call" in {
+      callsReachedBy("first") shouldBe Set(4)
+    }
+
+    "pass an argument to its own call and on through the returned value" in {
+      callsReachedBy("second") shouldBe Set(5, 6)
+    }
+  }
+
+  "a literal inside the value of a field that is set in __init__" should {
+    lazy val cpg = code("""
+        |import os
+        |
+        |class Client:
+        |  def __init__(self, account):
+        |    self.fallback = os.getenv("URL", "https://fallback.example.com")
+        |    self.formatted = f"https://formatted.example.com/{account}"
+        |
+        |  def send(self):
+        |    post(self.fallback)
+        |    submit(self.formatted)
+        |""".stripMargin)
+
+    def urlsReaching(callName: String) =
+      cpg.call(callName).argument.reachableByFlows(cpg.literal(".*example.com.*")).map(_.elements.head.code).toSet
+
+    "reach the use of the field in another method" in {
+      urlsReaching("post") shouldBe Set("\"https://fallback.example.com\"")
+      urlsReaching("submit").map(_.contains("https://formatted.example.com")) shouldBe Set(true)
+    }
+  }
+
+  "arguments passed by name" should {
+    lazy val cpg = code("""
+        |def send(host, path):
+        |  print(path)
+        |
+        |send("positional", path="named")
+        |send("host", "second")
+        |""".stripMargin)
+
+    def pathsReachingPrint(engineContext: EngineContext) =
+      cpg.call("print").argument.reachableByFlows(cpg.literal)(using engineContext).map(_.elements.head.code).toSet
+
+    "be followed into the callee by default" in {
+      pathsReachingPrint(EngineContext()) shouldBe Set("\"named\"", "\"second\"")
+    }
+
+    "not be followed if named arguments are disabled" in {
+      pathsReachingPrint(EngineContext(config = EngineConfig(matchNamedArguments = false))) shouldBe Set("\"second\"")
+    }
   }
 
 }

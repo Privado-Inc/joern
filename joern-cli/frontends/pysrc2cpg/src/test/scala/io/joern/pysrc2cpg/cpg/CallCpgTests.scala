@@ -188,7 +188,7 @@ class CallCpgTests extends PySrc2CpgFixture(withOssDataflow = false) {
     "test call receiver" in {
       val callNode     = cpg.call.codeExact("x.y.func(a, b)").head
       val callReceiver = callNode.receiver.head
-      callReceiver.code shouldBe "x.y.func"
+      callReceiver.code shouldBe "tmp0.func"
 
       callNode.astChildren.order(0).head shouldBe callReceiver
       callNode.start.argument.b should not contain callReceiver
@@ -197,7 +197,7 @@ class CallCpgTests extends PySrc2CpgFixture(withOssDataflow = false) {
     "test call instance param" in {
       val callNode    = cpg.call.codeExact("x.y.func(a, b)").head
       val instanceArg = callNode.argument(0)
-      instanceArg.code shouldBe "x.y"
+      instanceArg.code shouldBe "tmp0"
 
       callNode.astChildren.order(1).head shouldBe instanceArg
     }

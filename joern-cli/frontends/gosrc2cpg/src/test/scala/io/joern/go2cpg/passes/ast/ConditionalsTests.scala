@@ -9,6 +9,7 @@ import io.shiftleft.semanticcpg.language.*
 import io.shiftleft.semanticcpg.language.operatorextension.OpNodes
 import scala.collection.immutable.List
 
+@scala.annotation.nowarn("cat=deprecation")
 class ConditionalsTests extends GoCodeToCpgSuite {
   "AST Creation for conditionals" should {
     "be correct for if" in {
@@ -30,7 +31,7 @@ class ConditionalsTests extends GoCodeToCpgSuite {
           cndNode.code shouldBe "x > 0"
 
         }
-        controlStruct.whenTrue.isBlock.astChildren.isCall.isAssignment.code.l shouldBe List("y = 0")
+        controlStruct.whenTrue.assignment.code.l shouldBe List("y = 0")
       }
     }
 
@@ -55,10 +56,10 @@ class ConditionalsTests extends GoCodeToCpgSuite {
           cndNode.code shouldBe "x > 0"
         }
 
-        ifStmt.whenTrue.isBlock.astChildren.isCall.isAssignment
+        ifStmt.whenTrue.assignment
           .map(x => (x.target.code, x.source.code))
           .headOption shouldBe Some(("y", "0"))
-        ifStmt.whenFalse.isBlock.astChildren.isCall.isAssignment
+        ifStmt.whenFalse.assignment
           .map(x => (x.target.code, x.source.code))
           .headOption shouldBe Some(("y", "1"))
       }

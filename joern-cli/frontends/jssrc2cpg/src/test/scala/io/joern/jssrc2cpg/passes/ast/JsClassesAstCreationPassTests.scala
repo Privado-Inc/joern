@@ -6,6 +6,7 @@ import io.shiftleft.codepropertygraph.generated.{ControlStructureTypes, Modifier
 import io.shiftleft.codepropertygraph.generated.nodes.{ControlStructure, Identifier, MethodRef}
 import io.shiftleft.semanticcpg.language.*
 
+@scala.annotation.nowarn("cat=deprecation")
 class JsClassesAstCreationPassTests extends JsSrc2CpgSuite {
 
   "AST generation for JS classes" should {
@@ -142,13 +143,13 @@ class JsClassesAstCreationPassTests extends JsSrc2CpgSuite {
       d.code shouldBe "static d"
 
       val List(clInitMethod)         = classATypeDecl.method.nameExact(io.joern.x2cpg.Defines.StaticInitMethodName).l
-      val List(cInitCall, dInitCall) = clInitMethod.block.astChildren.isCall.isAssignment.l
+      val List(cInitCall, dInitCall) = clInitMethod.block.assignment.l
       cInitCall.code shouldBe "static c = true"
       dInitCall.code shouldBe "this.d = false"
 
       val List(constructor) =
         cpg.typeDecl.nameExact("ClassA").method.nameExact(io.joern.x2cpg.Defines.ConstructorMethodName).l
-      val List(aInitCall, bInitCall, eInitCall, fInitCall, gCall) = constructor.block.astChildren.isCall.isAssignment.l
+      val List(aInitCall, bInitCall, eInitCall, fInitCall, gCall) = constructor.block.assignment.l
       aInitCall.code shouldBe "a = 1"
       bInitCall.code shouldBe """b = "foo""""
       eInitCall.code shouldBe "this.e = param1"

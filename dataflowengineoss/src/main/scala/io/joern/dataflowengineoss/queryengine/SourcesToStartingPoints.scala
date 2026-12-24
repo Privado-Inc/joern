@@ -2,7 +2,7 @@ package io.joern.dataflowengineoss.queryengine
 
 import io.joern.dataflowengineoss.globalFromLiteral
 import io.joern.x2cpg.Defines
-import io.shiftleft.codepropertygraph.generated.{Cpg, Operators}
+import io.shiftleft.codepropertygraph.generated.Cpg
 import io.shiftleft.codepropertygraph.generated.nodes.*
 import io.shiftleft.semanticcpg.language.*
 import io.shiftleft.semanticcpg.language.operatorextension.allAssignmentTypes
@@ -144,9 +144,10 @@ class SourceToStartingPointsInMethod(
     resultQueue.put(ResultSummary(result, List()))
   }
 
+  @scala.annotation.nowarn("cat=deprecation")
   private def usageInOtherClasses(method: Method, usageInputs: List[UsageInput]): List[StartingPointWithSource] = {
     usageInputs.flatMap { case UsageInput(src, typeDecl, astNode) =>
-      method.call.isFieldAccess
+      method.fieldAccess
         .or(
           _.argument(1).isIdentifier.typeFullNameExact(typeDecl.fullName),
           _.argument(1).isTypeRef.typeFullNameExact(typeDecl.fullName)
@@ -266,6 +267,7 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
 
   /** For given method, determine the first usage of the given expression.
     */
+  @scala.annotation.nowarn("cat=deprecation")
   private def firstUsagesOf(astNode: AstNode, method: Method, typeDecl: TypeDecl): List[Expression] = {
     astNode match {
       case member: Member =>
@@ -276,9 +278,8 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
         val fieldIdentifiers = method.ast.isFieldIdentifier.sortBy(field => (field.lineNumber, field.columnNumber)).l
         fieldIdentifiers
           .canonicalNameExact(fieldIdentifier.canonicalName)
-          .inCall
-          .isFieldAccess
-          // TODO `isIdentifier` seems to limit us here, e.g it does not deal with nested field accesses
+          .inFieldAccess
+          // TODO `isIdentifier` seems to limit us here
           .where(_.argument(1).isIdentifier.or(_.nameExact("this", "self"), _.typeFullNameExact(typeDecl.fullName)))
           .takeWhile(notLeftHandOfAssignment)
           .l
@@ -286,16 +287,15 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
     }
   }
 
+  @scala.annotation.nowarn("cat=deprecation")
   private def firstUsagesForName(name: String, method: Method): List[Expression] = {
-    val identifiers      = method._identifierViaContainsOut.l
-    val identifierUsages = identifiers.nameExact(name).takeWhile(notLeftHandOfAssignment).l
-    val fieldIdentifiers =
-      method.call.isFieldAccess.fieldIdentifier.sortBy(field => (field.lineNumber, field.columnNumber)).l
+    val identifiers       = method._identifierViaContainsOut.l
+    val identifierUsages  = identifiers.nameExact(name).takeWhile(notLeftHandOfAssignment).l
+    val fieldIdentifiers  = method.fieldAccess.fieldIdentifier.sortBy(field => (field.lineNumber, field.columnNumber)).l
     val thisRefs          = Seq("this", "self") ++ method.typeDecl.name.headOption.toList
     val fieldAccessUsages = fieldIdentifiers.isFieldIdentifier
       .canonicalNameExact(name)
-      .inCall
-      .isFieldAccess
+      .inFieldAccess
       .where(_.argument(1).codeExact(thisRefs*))
       .takeWhile(notLeftHandOfAssignment)
       .l
@@ -305,17 +305,9 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
   /** For a literal, determine if it is used in the initialization of any member variables. Return list of initialized
     * members. An initialized member is either an identifier or a field-identifier.
     */
-  private def literalToInitializedMembers(lit: Literal): List[CfgNode] = {
-    // An operand contributes to the value of a concatenation. An arbitrary call argument might not reach its return.
-    @scala.annotation.tailrec
-    def initializerValue(value: Expression): Expression =
-      value.inCall.methodFullNameExact(Operators.addition).headOption match {
-        case Some(addition) if value.argumentIndex == 1 || value.argumentIndex == 2 => initializerValue(addition)
-        case _                                                                    => value
-      }
-
-    val value = initializerValue(lit)
-    value.start.argumentIndex(2).inCall.isAssignment
+  @scala.annotation.nowarn("cat=deprecation")
+  private def literalToInitializedMembers(lit: Literal): List[CfgNode] =
+    lit.inAssignment
       .or(
         _.method.nameExact(Defines.StaticInitMethodName, Defines.ConstructorMethodName, "__init__"),
         // in language such as Python, where assignments for members can be directly under a type decl
@@ -329,37 +321,10 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
               // If a member shares the name of the identifier then we consider this as a member
               lit.method.typeDecl.member.name.toSet.contains(identifier.name) =>
           identifier :: Nil
-        case call: Call if isFieldAccess(call.name) && value.id == lit.id => call.ast.isFieldIdentifier.l
-        case call: Call if isFieldAccess(call.name) && ownsInitializerField(call) =>
-          call.start.isFieldAccess.fieldIdentifier.l
-        case _ => Nil
+        case call: Call if isFieldAccess(call.name) => call.ast.isFieldIdentifier.l
+        case _                                      => Nil
       }
       .l
-  }
-
-  /** A lifted initializer can seed reads of a member of the enclosing type, so its receiver must belong to that type. */
-  private def ownsInitializerField(field: Call): Boolean = {
-    val method = field.method
-    field.argumentOption(1).exists {
-      case receiver: Identifier if receiver.name == "this" =>
-        receiver.start.refsTo.forall {
-          case parameter: MethodParameterIn => parameter.index == 0 && parameter.method.id == method.id
-          case _                            => false
-        }
-      case receiver: Identifier if receiver.name == "self" =>
-        receiver.start.refsTo.collectAll[MethodParameterIn].exists { parameter =>
-          parameter.method.id == method.id && parameter.index <= 1 &&
-          !parameter._refIn.collectAll[Identifier].exists { reference =>
-            reference.inCall.isAssignment.exists(_.target.id == reference.id)
-          }
-        }
-      case receiver: Identifier =>
-        receiver.start.refsTo.forall(_.isInstanceOf[TypeDecl]) &&
-        method.typeDecl.nameExact(receiver.name).fullNameExact(receiver.typeFullName).nonEmpty
-      case receiver: TypeRef => method.typeDecl.fullNameExact(receiver.typeFullName).nonEmpty
-      case _                 => false
-    }
-  }
 
   private def methodsRecursively(typeDecl: TypeDecl): List[Method] = {
     def methods(x: AstNode): List[Method] = {
@@ -371,8 +336,13 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
     typeDecl.method.flatMap(methods).l
   }
 
+  @scala.annotation.nowarn("cat=deprecation")
+  private def isTargetInAssignment(identifier: Identifier): List[Identifier] = {
+    identifier.start.argumentIndex(1).where(_.inAssignment).l
+  }
+
   protected def notLeftHandOfAssignment(expr: Expression): Boolean = {
-    expr.argumentIndex != 1 || expr.inCall.isAssignment.isEmpty
+    !(expr.argumentIndex == 1 && expr.inCall.exists(call => allAssignmentTypes.contains(call.name)))
   }
 
   private def targetsToClassIdentifierPair(targets: List[AstNode], src: StoredNode): List[UsageInput] = {

@@ -473,162 +473,6 @@ class TypeRecoveryPassTests extends PySrc2CpgFixture(withOssDataflow = false) {
     }
   }
 
-  "calls through instance members after another field access" should {
-    lazy val cpg = code("""
-        |import os
-        |from langchain_openai import ChatOpenAI
-        |from other import OtherClient
-        |
-        |class Client:
-        |    def __init__(self):
-        |        self.llm = ChatOpenAI()
-        |
-        |    def send(self, prompt):
-        |        setting = os.environ["SETTING"]
-        |        return self.llm.invoke(prompt)
-        |
-        |    def send_from_proxy(self, proxy, prompt):
-        |        self = proxy
-        |        return self.llm.generate(prompt)
-        |
-        |class MixedClient:
-        |    def __init__(self, use_openai):
-        |        if use_openai:
-        |            self.llm = ChatOpenAI()
-        |        else:
-        |            self.llm = OtherClient()
-        |
-        |    def send_stream(self, prompt):
-        |        return self.llm.stream(prompt)
-        |""".stripMargin).cpg
-
-    "resolve the call from the member type" in {
-      inside(cpg.call.nameExact("invoke").l) { case List(invoke) =>
-        invoke.code shouldBe "self.llm.invoke(prompt)"
-        invoke.methodFullName shouldBe "langchain_openai.py:<module>.ChatOpenAI.__init__.<returnValue>.invoke"
-      }
-    }
-
-    "avoid using the class member after reassigning the receiver" in {
-      inside(cpg.call.nameExact("generate").l) { case List(generate) =>
-        generate.methodFullName shouldBe "<unknownFullName>"
-        generate.dynamicTypeHintFullName shouldBe empty
-      }
-    }
-
-    "preserve the candidate types when the member type is ambiguous" in {
-      inside(cpg.call.nameExact("stream").l) { case List(stream) =>
-        stream.methodFullName shouldBe "<unknownFullName>"
-        stream.dynamicTypeHintFullName.toSet shouldBe Set(
-          "langchain_openai.py:<module>.ChatOpenAI.__init__.<returnValue>.stream",
-          "other.py:<module>.OtherClient.__init__.<returnValue>.stream"
-        )
-      }
-    }
-  }
-
-  "an assigned result of a qualified Python call after another field access" should {
-    "preserve the resolved receiver hint over generic field-access hints" in {
-      val cpg = code("""
-          |import os
-          |import urllib.request
-          |
-          |def load(url):
-          |    setting = os.environ["SETTING"]
-          |    response = urllib.request.urlopen(url, timeout=4)
-          |    return response
-          |""".stripMargin).cpg
-
-      inside(cpg.call.nameExact("urlopen").l) { case List(urlopen) =>
-        val expected = "urllib.py:<module>.<member>(request).urlopen"
-        urlopen.methodFullName shouldBe expected
-        urlopen.dynamicTypeHintFullName shouldBe empty
-      }
-    }
-  }
-
-  "qualified calls on imported receivers" should {
-    val cases = List(
-      "a parameter shadowing the module" -> """|import urllib.request
-                                             |def send(urllib, url, proxy):
-                                             |    return urllib.request.urlopen(url)
-                                             |""".stripMargin,
-      "a reassigned local import" -> """|def send(url, proxy):
-                                       |    import urllib.request
-                                       |    urllib = proxy
-                                       |    return urllib.request.urlopen(url)
-                                       |""".stripMargin,
-      "a pattern capture shadowing the module" -> """|import urllib.request
-                                                   |def send(url, proxy):
-                                                   |    match proxy:
-                                                   |        case urllib:
-                                                   |            return urllib.request.urlopen(url)
-                                                   |""".stripMargin
-    )
-
-    cases.foreach { case (description, source) =>
-      s"leave the call unresolved for $description" in {
-        val cpg = code(source).cpg
-        inside(cpg.call.nameExact("urlopen").l) { case List(call) =>
-          call.methodFullName shouldBe "<unknownFullName>"
-          call.dynamicTypeHintFullName shouldBe empty
-        }
-      }
-    }
-
-    "resolve a call after an import in the same branch" in {
-      val cpg = code("""
-        |def send(url, enabled):
-        |    if enabled:
-        |        import urllib.request
-        |        return urllib.request.urlopen(url)
-        |""".stripMargin).cpg
-      inside(cpg.call.nameExact("urlopen").l) { case List(call) =>
-        call.methodFullName shouldBe "urllib.py:<module>.<member>(request).urlopen"
-      }
-    }
-  }
-
-  "qualified calls through instance receivers" should {
-    lazy val cpg = code("""
-      |import os
-      |from langchain_openai import ChatOpenAI
-      |class Client:
-      |    def __init__(self):
-      |        self.llm = ChatOpenAI()
-      |
-      |    @classmethod
-      |    def class_call(self, prompt):
-      |        return self.llm.invoke(prompt)
-      |
-      |    def match_call(self, proxy, prompt):
-      |        match proxy:
-      |            case {"replacement": self}:
-      |                return self.llm.invoke(prompt)
-      |
-      |    def before_reassignment(self, proxy, prompt):
-      |        setting = os.environ["SETTING"]
-      |        result = self.llm.invoke(prompt)
-      |        self = proxy
-      |        return result
-      |""".stripMargin).cpg
-
-    List("class_call", "match_call").foreach { method =>
-      s"leave the call in $method unresolved" in {
-        inside(cpg.method.nameExact(method).ast.isCall.nameExact("invoke").l) { case List(call) =>
-          call.methodFullName shouldBe "<unknownFullName>"
-          call.dynamicTypeHintFullName.exists(_.startsWith("langchain_openai.")) shouldBe false
-        }
-      }
-    }
-
-    "resolve a call before a later reassignment" in {
-      inside(cpg.method.nameExact("before_reassignment").ast.isCall.nameExact("invoke").l) { case List(call) =>
-        call.methodFullName shouldBe "langchain_openai.py:<module>.ChatOpenAI.__init__.<returnValue>.invoke"
-      }
-    }
-  }
-
   "a recursive field access based call type" should {
     lazy val cpg = code(
       """
@@ -707,6 +551,21 @@ class TypeRecoveryPassTests extends PySrc2CpgFixture(withOssDataflow = false) {
       val Some(booleanFieldConstructor) = cpg.call.name("BooleanField").headOption: @unchecked
       booleanFieldConstructor.methodFullName shouldBe Seq("django", "db.py:<module>.models.BooleanField.__init__")
         .mkString(File.separator)
+    }
+  }
+
+  "calls on temporary values in different functions" should {
+    "not receive each other's types" in {
+      val cpg = code("""
+          |def first():
+          |    return {"key": 1}.get("key")
+          |
+          |def second(name):
+          |    return "{}".format(name)
+          |""".stripMargin).cpg
+
+      cpg.call.nameExact("get").methodFullName.l shouldBe List("__builtin.dict.get")
+      cpg.call.nameExact("format").methodFullName.l shouldBe List("__builtin.str.format")
     }
   }
 

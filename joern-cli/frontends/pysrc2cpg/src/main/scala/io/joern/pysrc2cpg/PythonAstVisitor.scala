@@ -15,7 +15,6 @@ import org.slf4j.LoggerFactory
 import io.shiftleft.codepropertygraph.generated.DiffGraphBuilder
 import PythonVersion.*
 
-import scala.annotation.tailrec
 import scala.collection.mutable
 
 object MethodParameters {
@@ -554,7 +553,7 @@ class PythonAstVisitor(
     // We do this to model the __init__ call in a visible way for the data flow tracker.
     // This is done because very often the __init__ call is hidden in a super().__new__ call
     // and we cant yet handle super().
-    val fakeNewMethod = createFakeNewMethod(initParameters, instanceTypeDeclFullName)
+    val fakeNewMethod = createFakeNewMethod(initParameters)
 
     val fakeNewMember = nodeBuilder.memberNode("<fakeNew>", fakeNewMethod.fullName)
     edgeBuilder.astEdge(fakeNewMember, metaTypeDeclNode, contextStack.order.getAndInc)
@@ -739,10 +738,11 @@ class PythonAstVisitor(
   }
 
   /** Creates the method which handles a call to the meta class object. This process is also known as creating a new
-    * instance object, e.g. obj = MyClass(p1). This method mimics the semantically relevant parts of the CPython default
-    * implementation of __call__ which is a call to __new__(for now <fakeNew>) and a call to __init__. So the
-    * <metaClassCallHandler> looks like: def <metaClassCallHandler>(arguments): __newInstance =
-    * metaClassTypeRef.<fakeNew>(arguments) __newInstance.<init>(arguments) return __newInstance
+    * instance object, e.g. obj = MyClass(p1). The purpose of the generated function is to adapt between the special
+    * cased instance creation call and a normal call to __new__ (for now <fakeNew>). The adaption is required to in
+    * order to provide TYPE_REF(meta class) as instance argument to __new__/<fakeNew>. So the <metaClassCallHandler>
+    * looks like: def <metaClassCallHandler>(p1): return DYNAMIC_CALL(receiver=TYPE_REF(meta class).<fakeNew>, instance
+    * \= TYPE_REF(meta class), p1)
     */
   // TODO handle kwArg
   private def createMetaClassCallHandlerMethod(
@@ -783,29 +783,9 @@ class PythonAstVisitor(
           None
         )
 
-        val assignmentToNewInstance =
-          createAssignment(createIdentifierNode("__newInstance", Store, lineAndColumn), fakeNewCall, lineAndColumn)
+        val returnNode = createReturn(Some(fakeNewCall), None, lineAndColumn)
 
-        val (initArguments, initKeywordArguments) = createArguments(parametersWithoutSelf, lineAndColumn)
-
-        val initCall = createInstanceCall(
-          createFieldAccess(
-            createIdentifierNode("__newInstance", Load, lineAndColumn),
-            Constants.initName,
-            lineAndColumn
-          ),
-          createIdentifierNode("__newInstance", Load, lineAndColumn),
-          "",
-          lineAndColumn,
-          initArguments,
-          initKeywordArguments,
-          None
-        )
-
-        val returnNode =
-          createReturn(Some(createIdentifierNode("__newInstance", Load, lineAndColumn)), None, lineAndColumn)
-
-        assignmentToNewInstance :: initCall :: returnNode :: Nil
+        returnNode :: Nil
       },
       returns = None,
       isAsync = false,
@@ -819,11 +799,11 @@ class PythonAstVisitor(
   /** Creates a <fakeNew> method which mimics the behaviour of a default __new__ method (the one you would get if no
     * implementation is present). The reason we use a fake version of the __new__ method it that we wont be able to
     * correctly track through most custom __new__ implementations as they usually call "super.__init__()" and we cannot
-    * yet handle "super". The fake __new__ looks like: def <fakeNew>(cls, arguments): return
-    * STATIC_CALL(<operator>.alloc)
+    * yet handle "super". The fake __new__ looks like: {{{def <fakeNew>(cls, p1): __newInstance =
+    * STATIC_CALL(<operator>.alloc) cls.__init__(__newIstance, p1) return __newInstance}}}
     */
   // TODO handle kwArg
-  private def createFakeNewMethod(initParameters: ast.Arguments, instanceTypeDeclFullName: String): nodes.NewMethod = {
+  private def createFakeNewMethod(initParameters: ast.Arguments): nodes.NewMethod = {
     val newMethodName         = "<fakeNew>"
     val newMethodStubFullName = calculateFullNameFromContext(newMethodName)
 
@@ -846,15 +826,33 @@ class PythonAstVisitor(
       bodyProvider = () => {
         val allocatorCall =
           createNAryOperatorCall(() => ("<operator>.alloc", "<operator>.alloc"), Nil, lineAndColumn)
+        val assignmentToNewInstance =
+          createAssignment(createIdentifierNode("__newInstance", Store, lineAndColumn), allocatorCall, lineAndColumn)
 
-        val returnNode = createReturn(Some(allocatorCall), None, lineAndColumn)
+        val (arguments, keywordArguments) = createArguments(parametersWithoutSelf, lineAndColumn)
+        val argumentWithInstance          = mutable.ArrayBuffer.empty[nodes.NewNode]
+        argumentWithInstance.append(createIdentifierNode("__newInstance", Load, lineAndColumn))
+        argumentWithInstance.appendAll(arguments)
 
-        returnNode :: Nil
+        val initCall = createXDotYCall(
+          () => createIdentifierNode("cls", Load, lineAndColumn),
+          Constants.initName,
+          xMayHaveSideEffects = false,
+          lineAndColumn,
+          argumentWithInstance,
+          keywordArguments,
+          None
+        )
+
+        val returnNode =
+          createReturn(Some(createIdentifierNode("__newInstance", Load, lineAndColumn)), None, lineAndColumn)
+
+        assignmentToNewInstance :: initCall :: returnNode :: Nil
       },
       returns = None,
       isAsync = false,
       methodRefNode = None,
-      returnTypeHint = Some(instanceTypeDeclFullName),
+      returnTypeHint = None,
       lineAndColumn,
       reservedNames = Nil
     )
@@ -1263,17 +1261,8 @@ class PythonAstVisitor(
     createBlock(blockStmts, lineAndCol)
   }
 
-  private def matchCaptureNames(pattern: ast.ipattern): Iterable[String] = pattern match {
-    case capture: ast.MatchAs        => capture.pattern.toList.flatMap(matchCaptureNames) ++ capture.name
-    case capture: ast.MatchStar      => capture.name
-    case mapping: ast.MatchMapping   => mapping.patterns.flatMap(matchCaptureNames) ++ mapping.rest
-    case cls: ast.MatchClass         => (cls.patterns ++ cls.kwd_patterns).flatMap(matchCaptureNames)
-    case sequence: ast.MatchSequence => sequence.patterns.flatMap(matchCaptureNames)
-    case alternative: ast.MatchOr    => alternative.patterns.flatMap(matchCaptureNames)
-    case _                           => Nil
-  }
-
-  // TODO represent pattern checks and guards as AST nodes.
+  // TODO add case pattern and guard statements to not just as string in the JUMP_TARGET to the CPG
+  // but rather as proper AST constructs.
   def convert(matchStmt: ast.Match): NewNode = {
     val controlStructureNode =
       nodeBuilder.controlStructureNode("match ... : ...", ControlStructureTypes.MATCH, lineAndColOf(matchStmt))
@@ -1292,16 +1281,8 @@ class PythonAstVisitor(
             "case " + printer.print(pattern) + caseStmt.guard.map(g => " if " + printer.print(g)).getOrElse("")
         }
       val jumpTarget = nodeBuilder.jumpNode(jumpTargetCode)
-      val location   = lineAndColOf(caseStmt.pattern)
-      // The pattern binds names before the case body runs. The matched values are unknown.
-      val captures = matchCaptureNames(caseStmt.pattern).toList.distinct.map { name =>
-        val value = nodeBuilder.unknownNode("<matched value>", "MatchCapture", location)
-        createAssignmentToIdentifier(name, value, location)
-      }
-      val bodyNodes = caseStmt.body.map(convert)
-      val caseBlock = nodeBuilder.blockNode(bodyNodes.map(codeOf).mkString("\n"), location)
-      addAstChildNodes(caseBlock, new AutoIncIndex(1), captures ++ bodyNodes)
-      jumpTarget :: caseBlock :: Nil
+      val bodyNodes  = caseStmt.body.map(convert)
+      jumpTarget :: createBlock(bodyNodes, lineAndColOf(caseStmt.pattern)) :: Nil
     }
 
     val switchBodyBlock = createBlock(caseBlocks, lineAndColOf(matchStmt))
@@ -1882,17 +1863,6 @@ class PythonAstVisitor(
     ("and", Operators.logicalAnd)
   }
 
-  @tailrec
-  private def assumeHasNoSideEffects(expr: ast.iexpr): Boolean = {
-    expr match {
-      case attr: ast.Attribute =>
-        // technically field access can have arbitrary side effects, but we pretend that's not the case
-        assumeHasNoSideEffects(attr.value)
-      case _: ast.Name => true
-      case _           => false
-    }
-  }
-
   /** TODO For now this function compromises on the correctness of the lowering in order to get some data flow tracking
     * going.
     *   1. For constructs like x.func() we assume x to be the instance which is passed into func. This is not true since
@@ -1920,7 +1890,7 @@ class PythonAstVisitor(
         createXDotYCall(
           () => convert(attribute.value),
           attribute.attr,
-          xMayHaveSideEffects = !assumeHasNoSideEffects(attribute.value),
+          xMayHaveSideEffects = !attribute.value.isInstanceOf[ast.Name],
           lineAndColOf(call),
           argumentNodes,
           keywordArgNodes,

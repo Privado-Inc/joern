@@ -29,7 +29,7 @@ class ObjectPropertyCallLinker(cpg: Cpg) extends CpgPass(cpg) {
       .groupBy(_._1)
       .map { case (k, vs) => k -> vs.map(_._2) }
     cpg.assignment
-      .and(_.source.isMethodRef, _.target.isCall.isFieldAccess)
+      .and(_.source.isMethodRef, _.target.isCall.fieldAccess)
       .map { assignment =>
         assignment.target.asInstanceOf[Call] -> assignment.source.asInstanceOf[MethodRef].referencedMethod.fullName
       }
@@ -41,7 +41,7 @@ class ObjectPropertyCallLinker(cpg: Cpg) extends CpgPass(cpg) {
               builder.setNodeProperty(c, PropertyNames.MethodFullName, calleeFn)
             }
           }
-      }
+      }: @scala.annotation.nowarn("cat=deprecation")
   }
 
 }
