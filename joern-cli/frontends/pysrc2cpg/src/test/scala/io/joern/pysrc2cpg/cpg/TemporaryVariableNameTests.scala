@@ -63,7 +63,7 @@ class TemporaryVariableNameTests extends PySrc2CpgFixture {
       cpg.call.code("tmp1 = source").size shouldBe 1
     }
 
-    "start counters independently in sibling functions" in {
+    "use different names in sibling functions" in {
       val cpg = code("""def first():
           |    a, b = one
           |def second():
@@ -71,7 +71,7 @@ class TemporaryVariableNameTests extends PySrc2CpgFixture {
           |""".stripMargin)
 
       cpg.method.name("first").ast.isCall.code("tmp0 = one").size shouldBe 1
-      cpg.method.name("second").ast.isCall.code("tmp0 = two").size shouldBe 1
+      cpg.method.name("second").ast.isCall.code("tmp1 = two").size shouldBe 1
     }
 
     "keep temporary names unique across sibling comprehensions" in {

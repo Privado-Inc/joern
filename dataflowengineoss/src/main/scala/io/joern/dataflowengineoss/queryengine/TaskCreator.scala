@@ -79,7 +79,8 @@ class TaskCreator(context: EngineContext) {
   }
 
   private def paramToArgsOfCallers(param: MethodParameterIn): List[Expression] = {
-    param.argument(NoResolve).l
+    if (context.config.matchNamedArguments) param.argument(NoResolve).l
+    else NoResolve.getMethodCallsites(param.method).collectAll[Call].argument(param.index).l
   }
 
   /** Expand to receiver objects of calls that reference the method of the parameter, e.g., if `param` is a parameter of

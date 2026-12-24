@@ -32,7 +32,6 @@ class ContextStack {
     val order: AutoIncIndex
     val variables: mutable.Map[String, nodes.NewNode]
     val reservedNames: mutable.Set[String]
-    val tmpCounters: mutable.Map[String, Int]
     var lambdaCounter: Int
   }
 
@@ -45,7 +44,6 @@ class ContextStack {
     val methodRefNode: Option[nodes.NewMethodRef] = None,
     val variables: mutable.Map[String, nodes.NewNode] = mutable.Map.empty,
     val reservedNames: mutable.Set[String] = mutable.Set.empty,
-    val tmpCounters: mutable.Map[String, Int] = mutable.Map.empty,
     val globalVariables: mutable.Set[String] = mutable.Set.empty,
     val nonLocalVariables: mutable.Set[String] = mutable.Set.empty,
     var lambdaCounter: Int = 0
@@ -57,7 +55,6 @@ class ContextStack {
     val order: AutoIncIndex,
     val variables: mutable.Map[String, nodes.NewNode] = mutable.Map.empty,
     val reservedNames: mutable.Set[String] = mutable.Set.empty,
-    val tmpCounters: mutable.Map[String, Int] = mutable.Map.empty,
     var lambdaCounter: Int = 0
   ) extends Context {}
 
@@ -76,7 +73,6 @@ class ContextStack {
     val order: AutoIncIndex,
     val variables: mutable.Map[String, nodes.NewNode] = mutable.Map.empty,
     val reservedNames: mutable.Set[String] = mutable.Set.empty,
-    val tmpCounters: mutable.Map[String, Int] = mutable.Map.empty,
     var lambdaCounter: Int = 0
   ) extends Context {}
 
@@ -96,6 +92,10 @@ class ContextStack {
   private var moduleMethodContext     = Option.empty[MethodContext]
   private var fileNamespaceBlock      = Option.empty[nodes.NewNamespaceBlock]
   private val fileNamespaceBlockOrder = new AutoIncIndex(1)
+
+  // Counts across the whole file. Type recovery identifies a variable by its name within the file, so temporaries of
+  // different methods would otherwise receive each other's types.
+  private val tmpCounters = mutable.Map.empty[String, Int]
 
   private def push(context: Context): Unit = {
     stack = context :: stack
@@ -134,12 +134,7 @@ class ContextStack {
     val methodContext = findEnclosingMethodContext(stack)
     methodContext.reservedNames.addAll(reservedNames)
     push(
-      new SpecialBlockContext(
-        methodContext.astParent,
-        methodContext.order,
-        reservedNames = methodContext.reservedNames,
-        tmpCounters = methodContext.tmpCounters
-      )
+      new SpecialBlockContext(methodContext.astParent, methodContext.order, reservedNames = methodContext.reservedNames)
     )
   }
 
@@ -167,9 +162,9 @@ class ContextStack {
 
     var unusedName = Option.empty[String]
     while (unusedName.forall(context.reservedNames.contains)) {
-      val counter = context.tmpCounters.getOrElse(nameBase, 0)
+      val counter = tmpCounters.getOrElse(nameBase, 0)
       unusedName = Some(s"$nameBase$counter")
-      context.tmpCounters.update(nameBase, counter + 1)
+      tmpCounters.update(nameBase, counter + 1)
     }
 
     val name = unusedName.get

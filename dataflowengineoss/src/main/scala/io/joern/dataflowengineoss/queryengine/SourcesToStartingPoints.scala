@@ -2,7 +2,7 @@ package io.joern.dataflowengineoss.queryengine
 
 import io.joern.dataflowengineoss.globalFromLiteral
 import io.joern.x2cpg.Defines
-import io.shiftleft.codepropertygraph.generated.{Cpg, Operators}
+import io.shiftleft.codepropertygraph.generated.{Cpg, Languages, Operators}
 import io.shiftleft.codepropertygraph.generated.nodes.*
 import io.shiftleft.semanticcpg.language.*
 import io.shiftleft.semanticcpg.language.operatorextension.allAssignmentTypes
@@ -311,11 +311,16 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
     def initializerValue(value: Expression): Expression =
       value.inCall.methodFullNameExact(Operators.addition).headOption match {
         case Some(addition) if value.argumentIndex == 1 || value.argumentIndex == 2 => initializerValue(addition)
-        case _                                                                    => value
+        case _                                                                      => value
       }
 
     val value = initializerValue(lit)
-    value.start.argumentIndex(2).inCall.isAssignment
+    // Python clients often set `self.url = os.getenv("URL", "https://...")` or `self.url = f"https://.../{account}"`.
+    val anywhereInValue = Cpg(lit.graph).metaData.language.contains(Languages.PYTHONSRC)
+    val assignments     =
+      if (anywhereInValue) lit.inAstMinusLeaf.isCall.isAssignment
+      else value.start.argumentIndex(2).inCall.isAssignment
+    assignments
       .or(
         _.method.nameExact(Defines.StaticInitMethodName, Defines.ConstructorMethodName, "__init__"),
         // in language such as Python, where assignments for members can be directly under a type decl
@@ -329,7 +334,8 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
               // If a member shares the name of the identifier then we consider this as a member
               lit.method.typeDecl.member.name.toSet.contains(identifier.name) =>
           identifier :: Nil
-        case call: Call if isFieldAccess(call.name) && value.id == lit.id => call.ast.isFieldIdentifier.l
+        case call: Call if isFieldAccess(call.name) && (anywhereInValue || value.id == lit.id) =>
+          call.ast.isFieldIdentifier.l
         case call: Call if isFieldAccess(call.name) && ownsInitializerField(call) =>
           call.start.isFieldAccess.fieldIdentifier.l
         case _ => Nil
@@ -337,7 +343,8 @@ abstract class BaseSourceToStartingPoints extends Callable[Unit] {
       .l
   }
 
-  /** A lifted initializer can seed reads of a member of the enclosing type, so its receiver must belong to that type. */
+  /** A lifted initializer can seed reads of a member of the enclosing type, so its receiver must belong to that type.
+    */
   private def ownsInitializerField(field: Call): Boolean = {
     val method = field.method
     field.argumentOption(1).exists {

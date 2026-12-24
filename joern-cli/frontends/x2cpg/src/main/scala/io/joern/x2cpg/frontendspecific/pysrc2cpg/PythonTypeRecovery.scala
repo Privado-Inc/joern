@@ -155,6 +155,9 @@ private class RecoverForPythonFile(cpg: Cpg, cu: File, builder: DiffGraphBuilder
     }
   }
 
+  // The name alone does not identify a method: `self.request()` may call an override in a subclass.
+  override protected def allowUnqualifiedCallAlias(call: Call): Boolean = false
+
   private def isPyString(s: String): Boolean =
     (s.startsWith("\"") || s.startsWith("'")) && (s.endsWith("\"") || s.endsWith("'"))
 

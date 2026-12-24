@@ -554,6 +554,21 @@ class TypeRecoveryPassTests extends PySrc2CpgFixture(withOssDataflow = false) {
     }
   }
 
+  "calls on temporary values in different functions" should {
+    "not receive each other's types" in {
+      val cpg = code("""
+          |def first():
+          |    return {"key": 1}.get("key")
+          |
+          |def second(name):
+          |    return "{}".format(name)
+          |""".stripMargin).cpg
+
+      cpg.call.nameExact("get").methodFullName.l shouldBe List("__builtin.dict.get")
+      cpg.call.nameExact("format").methodFullName.l shouldBe List("__builtin.str.format")
+    }
+  }
+
   "a call made via an import from a directory" should {
     lazy val cpg = code("""
         |from data import db_session

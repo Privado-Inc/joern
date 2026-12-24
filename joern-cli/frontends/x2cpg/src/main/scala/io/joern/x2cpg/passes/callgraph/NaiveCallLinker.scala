@@ -18,7 +18,7 @@ class NaiveCallLinker private[x2cpg] (cpg: Cpg, allowUnverifiedReceivers: Boolea
 
   override def run(dstGraph: DiffGraphBuilder): Unit = {
     val methodNameToNode = cpg.method.toList.groupBy(_.name)
-    val calls = cpg.call.filter { call =>
+    val calls            = cpg.call.filter { call =>
       call.outE(EdgeTypes.CALL).isEmpty && (allowUnverifiedReceivers || call.receiver.forall {
         case identifier: Identifier => identifier.name == call.name
         case _                      => false

@@ -316,13 +316,17 @@ case class EngineContext(semantics: Semantics = DefaultSemantics(), config: Engi
   *   max limit to determine all corresponding arguments at all call sites to the method
   * @param maxOutputArgsExpansion
   *   max limit on number arguments for which tasks will be created for unresolved arguments
+  * @param matchNamedArguments
+  *   whether arguments passed by name or collected by a variadic parameter are followed into the callee. If disabled,
+  *   arguments and parameters correspond by position only.
   */
 case class EngineConfig(
   var maxCallDepth: Int = 4,
   initialTable: Option[mutable.Map[TaskFingerprint, Vector[ReachableByResult]]] = None,
   shareCacheBetweenTasks: Boolean = true,
   maxArgsToAllow: Int = 1000,
-  maxOutputArgsExpansion: Int = 1000
+  maxOutputArgsExpansion: Int = 1000,
+  matchNamedArguments: Boolean = true
 )
 
 /** Tracks various performance characteristics of the query engine.
