@@ -60,3 +60,33 @@ class MoreMemberTests extends JavaDataflowFixture {
   }
 
 }
+
+class MemberFromFactoryCallTests extends JavaDataflowFixture {
+
+  behavior of "Dataflow from an argument of the call that initializes a member"
+
+  override val code: String =
+    """
+      |class Quotes {
+      |  private QuoteApi api;
+      |  private QuoteApi other;
+      |
+      |  @PostConstruct
+      |  public void setUp() {
+      |    this.api = factory.supplyClient(QuoteApi.class, "https://api.example.com/");
+      |    this.other = factory.supplyClient(QuoteApi.class, "https://other.example.com/");
+      |  }
+      |
+      |  public void quote() {
+      |    sink(api);
+      |  }
+      |}
+      |""".stripMargin
+
+  it should "find flow from the literal to a use of the member in another method" in {
+    val sink = cpg.call("sink").argument(1).l
+    sink.size shouldBe 1
+    sink.reachableBy(cpg.literal.code("\"https://api.example.com/\"")).size shouldBe 1
+    sink.reachableBy(cpg.literal.code("\"https://other.example.com/\"")).size shouldBe 0
+  }
+}
