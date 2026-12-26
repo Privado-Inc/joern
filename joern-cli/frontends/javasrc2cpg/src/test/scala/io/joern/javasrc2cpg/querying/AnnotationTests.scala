@@ -6,10 +6,18 @@ import io.shiftleft.semanticcpg.language.*
 
 class AnnotationTests extends JavaSrcCode2CpgFixture {
   "source discovery" should {
-    "include Java packages named out" in {
-      val filename = "src/main/java/demo/out/Adapter.java"
-      val cpg = code("package demo.out; class Adapter {}", filename)
-      cpg.file.name.l should contain(filename.replace('/', java.io.File.separatorChar))
+    List("build", "target", "out").foreach { packageName =>
+      s"include Java packages named $packageName" in {
+        val filename = s"src/main/java/demo/$packageName/Adapter.java"
+        val cpg      = code(s"package demo.$packageName; class Adapter {}", filename)
+        cpg.file.name.l should contain(filename.replace('/', java.io.File.separatorChar))
+      }
+    }
+
+    "skip test folders" in {
+      val filename = "src/test/java/demo/AdapterTest.java"
+      val cpg      = code("package demo; class AdapterTest {}", filename)
+      cpg.file.name.l should not contain filename.replace('/', java.io.File.separatorChar)
     }
   }
 
