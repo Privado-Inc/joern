@@ -180,6 +180,29 @@ class CollectionTests extends CSharpCode2CpgFixture {
         }
       }
     }
+
+    "Create a single index-access call for several indexes" in {
+      val cpg = code(basicBoilerplate("""
+          |var grid = new int[2, 3];
+          |grid[0, 1] = 5;
+          |""".stripMargin))
+
+      inside(cpg.call.nameExact(Operators.indexAccess).l) { case indexAccessCall :: Nil =>
+        indexAccessCall.code shouldBe "grid[0, 1]"
+
+        inside(indexAccessCall.argument.l) { case (grid: Identifier) :: (row: Literal) :: (column: Literal) :: Nil =>
+          grid.code shouldBe "grid"
+          grid.astParent shouldBe indexAccessCall
+          row.code shouldBe "0"
+          column.code shouldBe "1"
+        }
+
+        inside(indexAccessCall.astParent) { case assignmentCall: Call =>
+          assignmentCall.name shouldBe Operators.assignment
+          assignmentCall.argument.code.l shouldBe List("grid[0, 1]", "5")
+        }
+      }
+    }
   }
 
   "Dictionary AST" should {

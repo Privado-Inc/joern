@@ -22,4 +22,18 @@ class SimpleDataflowTests extends CSharpCode2CpgFixture(withDataFlow = true) {
 
   }
 
+  "an element read with several indexes" should {
+    val cpg = code(basicBoilerplate("""
+        |var grid = LoadGrid();
+        |var name = grid[0, 1];
+        |Console.WriteLine(name);
+        |""".stripMargin))
+
+    "find a path from the array to the use of the element" in {
+      val src  = cpg.call.nameExact("LoadGrid").l
+      val sink = cpg.call.nameExact("WriteLine").argument.l
+      sink.reachableBy(src).size shouldBe 1
+    }
+  }
+
 }

@@ -612,24 +612,22 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
   }
 
   protected def astForElementAccessExpression(elementAccessExpression: DotNetNodeInfo): Seq[Ast] = {
-    val exprAst = astForExpression(createDotNetNodeInfo(elementAccessExpression.json(ParserKeys.Expression)))
-
-    createDotNetNodeInfo(elementAccessExpression.json(ParserKeys.ArgumentList))
+    val baseAst   = astForExpression(createDotNetNodeInfo(elementAccessExpression.json(ParserKeys.Expression)))
+    val indexAsts = createDotNetNodeInfo(elementAccessExpression.json(ParserKeys.ArgumentList))
       .json(ParserKeys.Arguments)
       .arr
-      .map { x =>
-        val argDotNetInfo = createDotNetNodeInfo(x)
-        val argAst        = astForExpression(createDotNetNodeInfo(argDotNetInfo.json(ParserKeys.Expression)))
-        val callNode      = operatorCallNode(
-          elementAccessExpression,
-          elementAccessExpression.code,
-          Operators.indexAccess,
-          typeFullName = None
-        )
+      .map(createDotNetNodeInfo)
+      .flatMap(argument => astForExpression(createDotNetNodeInfo(argument.json(ParserKeys.Expression))))
+    val callNode =
+      operatorCallNode(
+        elementAccessExpression,
+        elementAccessExpression.code,
+        Operators.indexAccess,
+        typeFullName = None
+      )
 
-        callAst(callNode, exprAst ++ argAst)
-      }
-      .toSeq
+    // `a[i, j]` is one access with two indexes. A call per index would give `a` two parents.
+    callAst(callNode, baseAst ++ indexAsts) :: Nil
   }
 
   def astForObjectCreationExpression(objectCreation: DotNetNodeInfo): Seq[Ast] = {
