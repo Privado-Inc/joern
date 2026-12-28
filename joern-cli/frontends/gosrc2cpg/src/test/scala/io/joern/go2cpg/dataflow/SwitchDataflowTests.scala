@@ -26,8 +26,7 @@ class SwitchDataflowTests extends GoCodeToCpgSuite(withOssDataflow = true) {
 
     }
 
-    "be reachable for empty condition" ignore {
-      // TODO (BUG)dataflow doesn't work for empty condition in switch case
+    "be reachable for empty condition" in {
       val cpg = code("""
           |package main
           |func method() {
@@ -43,6 +42,25 @@ class SwitchDataflowTests extends GoCodeToCpgSuite(withOssDataflow = true) {
       """.stripMargin)
       val source = cpg.identifier("grade").lineNumber(5).l
       val sink   = cpg.identifier("mymarks").lineNumber(8).l
+      sink.reachableByFlows(source).size shouldBe 1
+    }
+
+    "be reachable for code after a switch with empty condition" in {
+      val cpg = code("""
+          |package main
+          |func method(marks int) {
+          |  var grade string = "B"
+          |  switch {
+          |      case marks == 90:
+          |         return
+          |      case marks == 80:
+          |         marks = 70
+          |   }
+          |  myGrade := grade
+          |}
+      """.stripMargin)
+      val source = cpg.identifier("grade").lineNumber(4).l
+      val sink   = cpg.identifier("myGrade").lineNumber(11).l
       sink.reachableByFlows(source).size shouldBe 1
     }
   }
