@@ -167,7 +167,8 @@ trait AstForStatementsCreator(implicit withSchemaValidation: ValidationMode) { t
     val conditionParserNode  = Try(createParserNodeInfo(switchStmt.json(ParserKeys.Tag)))
     val (code, conditionAst) = conditionParserNode.toOption match {
       case Some(node) => (node.code, Some(astForConditionExpression(node)))
-      case _          => ("", None)
+      // A missing switch expression is equivalent to `true`. Without a condition the CFG has no entry into the switch.
+      case _ => ("", Some(Ast(literalNode(switchStmt, "true", "bool"))))
     }
     val stmtAsts = astsForStatement(createParserNodeInfo(switchStmt.json(ParserKeys.Body)))
     switchAst(switchStmt, conditionAst, stmtAsts, Some(s"switch $code"))

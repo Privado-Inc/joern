@@ -63,7 +63,9 @@ class SwitchTests extends GoCodeToCpgSuite {
     inside(cpg.method.name("method").controlStructure.l) { case List(controlStruct: ControlStructure) =>
       controlStruct.code shouldBe "switch "
       controlStruct.controlStructureType shouldBe ControlStructureTypes.SWITCH
-      inside(controlStruct.astChildren.l) { case List(switchBlock: Block) =>
+      controlStruct.condition.code.l shouldBe List("true")
+      inside(controlStruct.astChildren.l) { case List(condition: Literal, switchBlock: Block) =>
+        condition.typeFullName shouldBe "bool"
         switchBlock.astChildren.size shouldBe 6
         switchBlock.astChildren.code.l shouldBe List(
           "case grade == \"A\"",
