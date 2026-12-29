@@ -652,8 +652,117 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
       Option(typeFullName)
     )
 
-    Seq(callAst(_callNode, arguments, Option(Ast(thisNode))))
+    val constructorAst = callAst(_callNode, arguments, Option(Ast(thisNode)))
+    val initializer = objectCreation.json.obj.get(ParserKeys.Initializer).filterNot(_.isNull).map(createDotNetNodeInfo)
+    initializer match {
+      case Some(init) if init.json(ParserKeys.Expressions).arr.nonEmpty =>
+        astForInitializedObject(objectCreation, constructorAst, typeFullName, init) :: Nil
+      case _ => constructorAst :: Nil
+    }
   }
+
+  /** Lowers `new Foo(x) { Bar = y }` to a block that creates the object, sets its members and evaluates to it:
+    * {{{
+    *   <tmp>0 = new Foo(x)
+    *   <tmp>0.Bar = y
+    *   <tmp>0
+    * }}}
+    *
+    * @param node
+    *   the expression to lower.
+    * @param objectAst
+    *   creates or reads the object that `initializer` applies to.
+    */
+  private def astForInitializedObject(
+    node: DotNetNodeInfo,
+    objectAst: Ast,
+    typeFullName: String,
+    initializer: DotNetNodeInfo
+  ): Ast = {
+    val tmpName  = nextTmpName()
+    val tmpLocal = localNode(node, tmpName, tmpName, typeFullName)
+
+    def tmpAst(): Ast = {
+      val tmpIdentifier = identifierNode(node, tmpName, tmpName, typeFullName)
+      Ast(tmpIdentifier).withRefEdge(tmpIdentifier, tmpLocal)
+    }
+
+    val assignmentNode = operatorCallNode(node, s"$tmpName = ${code(node)}", Operators.assignment, Option(typeFullName))
+    val assignmentAst  = callAst(assignmentNode, Seq(tmpAst(), objectAst))
+    val memberAsts     = astsForInitializerExpressions(initializer, () => tmpAst(), typeFullName)
+
+    blockAst(
+      blockNode(node, code(node), typeFullName),
+      (Ast(tmpLocal) +: assignmentAst +: memberAsts :+ tmpAst()).toList
+    )
+  }
+
+  /** The assignments an initializer stands for, on the object `base` creates the AST of.
+    *
+    * An element of a collection is written as an assignment to its index, instead of a call to the collection's `Add`,
+    * which does not occur in the code.
+    */
+  private def astsForInitializerExpressions(
+    initializer: DotNetNodeInfo,
+    base: () => Ast,
+    baseTypeFullName: String
+  ): Seq[Ast] = {
+    val maxElements = 1000
+
+    def indexAccessAst(node: DotNetNodeInfo, indexAsts: Seq[Ast]): Ast =
+      callAst(operatorCallNode(node, Operators.indexAccess, None), base() +: indexAsts)
+
+    def assignmentAst(node: DotNetNodeInfo, target: Ast, value: Seq[Ast]): Ast =
+      callAst(operatorCallNode(node, Operators.assignment, None), target +: value)
+
+    initializer
+      .json(ParserKeys.Expressions)
+      .arr
+      .toSeq
+      .take(maxElements)
+      .map(createDotNetNodeInfo)
+      .zipWithIndex
+      .flatMap {
+        case (assignment, _) if assignment.node == SimpleAssignmentExpression =>
+          val left  = createDotNetNodeInfo(assignment.json(ParserKeys.Left))
+          val right = createDotNetNodeInfo(assignment.json(ParserKeys.Right))
+
+          val (target, targetTypeFullName) = left.node match {
+            case ImplicitElementAccess =>
+              val target =
+                () => indexAccessAst(left, astForArgumentList(createDotNetNodeInfo(left.json(ParserKeys.ArgumentList))))
+              (target, Defines.Any)
+            case _ =>
+              val memberName   = nameFromNode(left)
+              val typeFullName = initializedMemberType(memberName, baseTypeFullName)
+              (() => fieldAccessAst(left, left, base(), code(left), memberName, typeFullName), typeFullName)
+          }
+
+          right.node match {
+            // `Foo = { Bar = x }` sets members of the object that `Foo` already holds
+            case ObjectInitializerExpression | CollectionInitializerExpression =>
+              val value = astForInitializedObject(right, target(), targetTypeFullName, right)
+              assignmentAst(assignment, target(), value :: Nil) :: Nil
+            case _ =>
+              assignmentAst(assignment, target(), astForOperand(right)) :: Nil
+          }
+        case (element, _) if element.node == ComplexElementInitializerExpression =>
+          // `{ key, value }` in a dictionary
+          val parts = element.json(ParserKeys.Expressions).arr.toSeq.map(createDotNetNodeInfo).map(astForOperand)
+          parts.lastOption.map(value => assignmentAst(element, indexAccessAst(element, parts.init.flatten), value))
+        case (element, index) =>
+          val indexAst = Ast(literalNode(element, index.toString, BuiltinTypes.DotNetTypeMap(BuiltinTypes.Int)))
+          assignmentAst(element, indexAccessAst(element, indexAst :: Nil), astForOperand(element)) :: Nil
+      }
+  }
+
+  private def initializedMemberType(memberName: String, baseTypeFullName: String): String =
+    scope
+      .tryResolveFieldAccess(memberName, Some(baseTypeFullName))
+      .map(_.typeName)
+      .orElse(scope.tryResolveGetterInvocation(memberName, Some(baseTypeFullName)).map(_.returnType))
+      .map(typeName => scope.tryResolveTypeReference(typeName).map(_.name).getOrElse(typeName))
+      .getOrElse(Defines.Any)
 
   private def astForArgumentList(argumentList: DotNetNodeInfo, baseTypeHint: Option[String] = None): Seq[Ast] = {
     argumentList

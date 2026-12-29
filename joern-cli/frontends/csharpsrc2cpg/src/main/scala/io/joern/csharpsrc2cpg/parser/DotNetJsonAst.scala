@@ -244,6 +244,14 @@ object DotNetJsonAst {
 
   object ArrayInitializerExpression extends BaseExpr
 
+  object ObjectInitializerExpression extends BaseExpr
+
+  object CollectionInitializerExpression extends BaseExpr
+
+  object ComplexElementInitializerExpression extends BaseExpr
+
+  object ImplicitElementAccess extends BaseExpr
+
   object ElementAccessExpression extends BaseExpr
 
   object CollectionExpression extends BaseExpr

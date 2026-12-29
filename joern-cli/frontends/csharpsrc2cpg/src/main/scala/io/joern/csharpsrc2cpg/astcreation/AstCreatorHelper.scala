@@ -19,6 +19,11 @@ trait AstCreatorHelper(implicit withSchemaValidation: ValidationMode) { this: As
 
   def nextAnonymousTypeName(): String = s"${CSharpDefines.AnonymousTypePrefix}${anonymousTypeKeyPool.next}"
 
+  private val tmpKeyPool = new IntervalKeyPool(first = 0, last = Long.MaxValue)
+
+  /** A name for a local variable that the lowering introduces. */
+  protected def nextTmpName(): String = s"<tmp>${tmpKeyPool.next}"
+
   protected def createDotNetNodeInfo(json: Value): DotNetNodeInfo =
     AstCreatorHelper.createDotNetNodeInfo(json, Option(this.relativeFileName))
 
