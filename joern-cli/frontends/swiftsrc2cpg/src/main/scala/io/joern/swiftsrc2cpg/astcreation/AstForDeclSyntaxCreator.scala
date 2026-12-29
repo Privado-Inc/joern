@@ -10,7 +10,16 @@ import io.shiftleft.codepropertygraph.generated.*
 import io.shiftleft.codepropertygraph.generated.nodes.*
 import io.shiftleft.semanticcpg.language.types.structure.NamespaceTraversal
 
+import ujson.Value
+
 import scala.annotation.unused
+import scala.util.matching.Regex
+
+object AstForDeclSyntaxCreator {
+
+  /** The token of a shorthand closure argument, `dollarIdentifier("$0")`. */
+  private val ShorthandArgument: Regex = """dollarIdentifier\("\$(\d+)"\)""".r
+}
 
 trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
   this: AstCreator =>
@@ -687,6 +696,62 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
     }
   }
 
+  /** Whether the body of a function-like declaration evaluates to a value: a function with a return type other than
+    * `Void`, or a getter.
+    */
+  private def returnsValue(node: FunctionDeclLike): Boolean = node match {
+    case f: FunctionDeclSyntax =>
+      f.signature.returnClause.map(c => code(c.`type`)).exists(!Set("", "()", "Void").contains(_))
+    case a: AccessorDeclSyntax => code(a.accessorSpecifier) == "get"
+    case _                     => false
+  }
+
+  /** The statements of a function body. Swift lets a body that is a single expression leave out `return`. An `if` or
+    * `switch` is left as it is, since its branches usually contain the `return` statements.
+    */
+  private def astsForFunctionBody(statements: List[CodeBlockItemSyntax], returnsValue: Boolean): List[Ast] = {
+    def isImplicitlyReturned(item: SwiftNode): Boolean = item match {
+      case _: ClosureExprSyntax                 => true
+      case _: (IfExprSyntax | SwitchExprSyntax) => false
+      case _: ExprSyntax                        => returnsValue
+      case _                                    => false
+    }
+    statements match {
+      case head :: Nil if isImplicitlyReturned(head.item) =>
+        List(returnAst(returnNode(head, code(head)), List(astForNode(head.item))))
+      case children => astsForBlockElements(children)
+    }
+  }
+
+  /** Parameters for the shorthand names `$0`, `$1`, ... a closure without a parameter list uses. Using `$1` alone still
+    * means the closure takes two arguments.
+    */
+  private def shorthandParameterAsts(closure: ClosureExprSyntax): Seq[Ast] = {
+    val used = shorthandArgumentNumbers(closure.statements.json)
+    if (used.isEmpty) Seq.empty
+    else
+      (0 to used.max).map { number =>
+        val name          = s"$$$number"
+        val parameterNode =
+          parameterInNode(closure, name, name, number + 1, false, EvaluationStrategies.BY_VALUE, Defines.Any)
+        scope.addVariable(name, parameterNode, Defines.Any, VariableScopeManager.ScopeType.MethodScope)
+        Ast(parameterNode)
+      }
+  }
+
+  /** The numbers of the shorthand names in this code, without those in nested closures, which are their own. */
+  private def shorthandArgumentNumbers(json: Value): Iterator[Int] =
+    json("tokenKind").str match {
+      case AstForDeclSyntaxCreator.ShorthandArgument(number) => Iterator.single(number.toInt)
+      case _                                                 =>
+        json.obj
+          .get("children")
+          .iterator
+          .flatMap(_.arr)
+          .filterNot(_("nodeType").str == "ClosureExprSyntax")
+          .flatMap(shorthandArgumentNumbers)
+    }
+
   private def paramAndBodyAstsForFunctionLike(node: FunctionDeclLike): (Seq[Ast], Seq[Ast]) = {
     val selfTpe = fullNameOfEnclosingTypeDecl()
 
@@ -724,7 +789,7 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
         c.signature.flatMap(_.parameterClause) match {
           case Some(p: ClosureShorthandParameterListSyntax) => p.children.map(astForNode)
           case Some(p: ClosureParameterClauseSyntax)        => p.parameters.children.map(astForNode)
-          case None                                         => Seq.empty
+          case None                                         => shorthandParameterAsts(c)
         }
     }
 
@@ -746,14 +811,7 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
         // TODO: handle accessors in subscript functions
         bodyNode.children.toList.map(astForNode)
       case Some(bodyNode: CodeBlockSyntax) =>
-        bodyNode.statements.children.toList match {
-          case Nil                                                      => List.empty[Ast]
-          case head :: Nil if head.item.isInstanceOf[ClosureExprSyntax] =>
-            val retCode = code(head)
-            List(returnAst(returnNode(head, retCode), List(astForNode(head.item))))
-          case children =>
-            astsForBlockElements(children)
-        }
+        astsForFunctionBody(bodyNode.statements.children.toList, returnsValue(node))
       case Some(bodyNode: CodeBlockItemListSyntax) =>
         bodyNode.children.toList match {
           case Nil                                                      => List.empty[Ast]
@@ -973,14 +1031,7 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
 
     val bodyStmtAsts = node.body
       .map { bodyNode =>
-        bodyNode.statements.children.toList match {
-          case Nil                                                      => List.empty[Ast]
-          case head :: Nil if head.item.isInstanceOf[ClosureExprSyntax] =>
-            val retCode = code(head)
-            List(returnAst(returnNode(head, retCode), List(astForNode(head.item))))
-          case children =>
-            astsForBlockElements(children)
-        }
+        astsForFunctionBody(bodyNode.statements.children.toList, returnsValue(node))
       }
       .getOrElse(List.empty[Ast])
 
@@ -1032,14 +1083,8 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
     scope.addVariable("self", selfParameterNode, selfTpe, VariableScopeManager.ScopeType.MethodScope)
     val selfParameterNodeAst = Ast(selfParameterNode)
 
-    val bodyStmtAsts = node.children.toList match {
-      case Nil                                                      => List.empty[Ast]
-      case head :: Nil if head.item.isInstanceOf[ClosureExprSyntax] =>
-        val retCode = code(head)
-        List(returnAst(returnNode(head, retCode), List(astForNode(head.item))))
-      case children =>
-        astsForBlockElements(children)
-    }
+    // `var name: String { first }` is a getter.
+    val bodyStmtAsts = astsForFunctionBody(node.children.toList, returnsValue = true)
 
     val methodReturnNode_ = methodReturnNode(node, returnType)
 
@@ -1092,14 +1137,8 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
     scope.addVariable("self", selfParameterNode, selfTpe, VariableScopeManager.ScopeType.MethodScope)
     val selfParameterNodeAst = Ast(selfParameterNode)
 
-    val bodyStmtAsts = node.children.toList match {
-      case Nil                                                      => List.empty[Ast]
-      case head :: Nil if head.item.isInstanceOf[ClosureExprSyntax] =>
-        val retCode = code(head)
-        List(returnAst(returnNode(head, retCode), List(astForNode(head.item))))
-      case children =>
-        astsForBlockElements(children)
-    }
+    // `var name: String { first }` is a getter.
+    val bodyStmtAsts = astsForFunctionBody(node.children.toList, returnsValue = true)
 
     val methodReturnNode_ = methodReturnNode(node, returnType)
 
@@ -1167,14 +1206,7 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
 
     val bodyStmtAsts = node.body
       .map { bodyNode =>
-        bodyNode.statements.children.toList match {
-          case Nil                                                      => List.empty[Ast]
-          case head :: Nil if head.item.isInstanceOf[ClosureExprSyntax] =>
-            val retCode = code(head)
-            List(returnAst(returnNode(head, retCode), List(astForNode(head.item))))
-          case children =>
-            astsForBlockElements(children)
-        }
+        astsForFunctionBody(bodyNode.statements.children.toList, returnsValue(node))
       }
       .getOrElse(List.empty[Ast])
 

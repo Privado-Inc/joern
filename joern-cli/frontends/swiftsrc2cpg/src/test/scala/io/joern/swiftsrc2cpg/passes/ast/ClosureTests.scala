@@ -51,6 +51,22 @@ class ClosureTests extends SwiftSrc2CpgSuite {
       closureMethod.block.astChildren.isReturn.code.l shouldBe List("s1 > s2")
     }
 
+    "have a parameter for each shorthand argument" in {
+      val cpg = code("""
+        |let a = names.sorted { $1 > $0 }
+        |let b = names.map { outer($0, inner { $2 }) }
+        |let c = names.filter { name in name.isEmpty }
+        |""".stripMargin)
+      def parametersOf(code: String) =
+        cpg.method.name("<lambda>.*").filter(_.code == code).parameter.map(p => (p.index, p.name)).l
+      parametersOf("{ $1 > $0 }") shouldBe List((1, "$0"), (2, "$1"))
+      parametersOf("{ outer($0, inner { $2 }) }") shouldBe List((1, "$0"))
+      parametersOf("{ $2 }") shouldBe List((1, "$0"), (2, "$1"), (3, "$2"))
+      parametersOf("{ name in name.isEmpty }") shouldBe List((1, "name"))
+      cpg.identifier.nameExact("$1").refsTo.collectAll[MethodParameterIn].index.l shouldBe List(2)
+      cpg.method.name("<lambda>.*").fullName.filter(_.contains("$")).l shouldBe Nil
+    }
+
     "testClosure3" in {
       val cpg = code("""
         |someFunctionThatTakesAClosure(closure: { foo() })
