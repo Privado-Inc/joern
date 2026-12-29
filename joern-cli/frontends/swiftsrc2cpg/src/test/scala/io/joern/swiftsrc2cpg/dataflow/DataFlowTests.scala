@@ -1516,4 +1516,46 @@ class DataFlowTestsWithCallDepth extends DataFlowCodeToCpgSuite {
     }
   }
 
+  "Functions that leave out `return`" should {
+    val cpg = code("""
+        |struct Batch {
+        |  var id: String
+        |  var label: String { wrap(id) }
+        |  var title: String { get { wrap(id) } }
+        |  func plaintext() throws -> String { try encode(id) }
+        |  func log() { trace(id) }
+        |  func kind() -> Int {
+        |    switch id { case "a": return 1; default: return 2 }
+        |  }
+        |}
+        |extension Batch {
+        |  var short: String { wrap(id) }
+        |}
+        |func pick(value: String) -> String { value }
+        |func run(secret: String) {
+        |  sink(pick(value: secret))
+        |}
+        |""".stripMargin)
+
+    "return the value of their only expression" in {
+      def returned(method: String) =
+        cpg.method.name(method).filter(_.block.astChildren.isReturn.nonEmpty).ast.isReturn.code.l
+      returned("plaintext") shouldBe List("try encode(id)")
+      returned("label.*") shouldBe List("wrap(id)")
+      returned("title.*") shouldBe List("wrap(id)")
+      returned("short.*") shouldBe List("wrap(id)")
+      returned("pick") shouldBe List("value")
+    }
+
+    "not return a value when they have no return type, or when a switch returns it" in {
+      cpg.method.nameExact("log").ast.isReturn.l shouldBe Nil
+      cpg.method.nameExact("kind").ast.isReturn.code.l shouldBe List("return 1", "return 2")
+    }
+
+    "pass data to their caller" in {
+      val source = cpg.method.nameExact("run").parameter.nameExact("secret")
+      cpg.call.nameExact("sink").argument.argumentIndex(1).reachableBy(source).size shouldBe 1
+    }
+  }
+
 }
