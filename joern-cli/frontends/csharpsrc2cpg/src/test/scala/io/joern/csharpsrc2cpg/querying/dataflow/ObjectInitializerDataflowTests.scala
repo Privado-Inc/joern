@@ -55,6 +55,20 @@ class ObjectInitializerDataflowTests extends CSharpCode2CpgFixture(withDataFlow 
         |  {
         |    client.DictionaryIndex(new Dictionary<string, string> { ["a"] = source });
         |  }
+        |  public void FirstOfPair(string source, Client client)
+        |  {
+        |    client.FirstOfPair(new MultipartFormDataContent { { new StringContent(source), "email" } });
+        |  }
+        |  public void SameNameInNestedObject(string source, Client client)
+        |  {
+        |    client.SameNameInNestedObject(new Envelope { Name = source, Sender = new Envelope { Name = "admin" } });
+        |  }
+        |  public string To { get; set; }
+        |  public void SameNameInOwnClass(string source, Client client)
+        |  {
+        |    var options = new SendOptions { To = source };
+        |    client.SameNameInOwnClass(To);
+        |  }
         |  public void Unrelated(string source, Client client)
         |  {
         |    var length = source.Length;
@@ -79,7 +93,9 @@ class ObjectInitializerDataflowTests extends CSharpCode2CpgFixture(withDataFlow 
       "NestedList",
       "ListElement",
       "DictionaryPair",
-      "DictionaryIndex"
+      "DictionaryIndex",
+      "FirstOfPair",
+      "SameNameInNestedObject"
     ).foreach { method =>
       s"reach a call on the created object: $method" in {
         reached(method) shouldBe true
@@ -88,6 +104,7 @@ class ObjectInitializerDataflowTests extends CSharpCode2CpgFixture(withDataFlow 
 
     "not reach an object that does not hold them" in {
       reached("Unrelated") shouldBe false
+      reached("SameNameInOwnClass") shouldBe false
     }
   }
 }

@@ -83,8 +83,10 @@ trait AstForStatementsCreator(implicit withSchemaValidation: ValidationMode) { t
     val caseNode = jumpTargetNode(labelNode, "case", labelNode.code)
     labelNode.node match {
       case CasePatternSwitchLabel =>
-        val patternNode = createDotNetNodeInfo(labelNode.json(ParserKeys.Pattern)(ParserKeys.Expression))
-        Ast(caseNode) +: astForNode(patternNode)
+        val patternNode = createDotNetNodeInfo(labelNode.json(ParserKeys.Pattern))
+        // Only patterns that compare with a value, e.g. `> 5`, have an expression
+        val valueNode = patternNode.json.obj.get(ParserKeys.Expression).map(createDotNetNodeInfo)
+        Ast(caseNode) +: valueNode.toSeq.flatMap(astForNode)
       case CaseSwitchLabel =>
         val valueNode = createDotNetNodeInfo(labelNode.json(ParserKeys.Value))
         Ast(caseNode) +: astForNode(valueNode)

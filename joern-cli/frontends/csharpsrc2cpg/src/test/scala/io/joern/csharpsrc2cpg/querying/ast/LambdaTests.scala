@@ -101,4 +101,30 @@ class LambdaTests extends CSharpCode2CpgFixture {
     }
   }
 
+  "a lambda passed to a method that is called by its name" should {
+    def callsOfSend(statement: String) = {
+      val cpg = code(s"""
+          |class User { public string Email { get; set; } }
+          |class Foo
+          |{
+          |  void Plain(System.Action<User> action) { }
+          |  void Configure<T>(System.Action<T> action) { }
+          |  void Run() { $statement }
+          |}
+          |""".stripMargin)
+      cpg.call.nameExact("Send").size
+    }
+
+    "occur once" in {
+      callsOfSend("Plain(o => client.Send(o.Email));") shouldBe 1
+    }
+
+    "occur once if the method is generic" in {
+      callsOfSend("Configure<User>(o => client.Send(o.Email));") shouldBe 1
+    }
+
+    "occur once if the calls are nested" in {
+      callsOfSend("Configure<User>(o => Configure<User>(p => Plain(q => client.Send(q.Email))));") shouldBe 1
+    }
+  }
 }

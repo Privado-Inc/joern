@@ -10,6 +10,7 @@ import io.joern.x2cpg.utils.ListUtils.singleOrNone
 
 import scala.collection.mutable
 import scala.reflect.ClassTag
+import scala.util.Try
 
 class CSharpScope(summary: CSharpProgramSummary)
     extends Scope[String, DeclarationNew, TypedScopeElement]
@@ -113,6 +114,18 @@ class CSharpScope(summary: CSharpProgramSummary)
         Some(NamespaceScope(fullName))
       case x => x
     }
+  }
+
+  /** Runs `body`, and removes the scopes it leaves behind if it fails, so that what follows is not taken for a part of
+    * them.
+    */
+  def tryAndRestore[T](body: => T): Try[T] = {
+    val sizeBefore = size
+    val result     = Try(body)
+    if (result.isFailure) {
+      while (size > sizeBefore) popScope()
+    }
+    result
   }
 
   /** Returns the top of the scope, without removing it from the stack.

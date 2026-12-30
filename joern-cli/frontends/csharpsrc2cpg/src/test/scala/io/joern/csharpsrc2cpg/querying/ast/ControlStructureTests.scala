@@ -137,6 +137,31 @@ class ControlStructureTests extends CSharpCode2CpgFixture {
 
   }
 
+  "switch statement with patterns that have no value" should {
+    val cpg = code(basicBoilerplate("""
+        |switch (i) {
+        | case User { Active: true } u:
+        | case Guid _:
+        | case 3 or 4:
+        | case var other:
+        |   i++;
+        |   break;
+        |}
+        |""".stripMargin))
+
+    "keep the labels and the case body" in {
+      inside(cpg.controlStructure.controlStructureTypeExact(ControlStructureTypes.SWITCH).l) { case switchNode :: Nil =>
+        switchNode.astChildren.collect { case j: JumpTarget => j.code }.l shouldBe List(
+          "case User { Active: true } u:",
+          "case Guid _:",
+          "case 3 or 4:",
+          "case var other:"
+        )
+        switchNode.astChildren.isBlock.astChildren.isCall.code.l shouldBe List("i++")
+      }
+    }
+  }
+
   "a using statement" should {
     val cpg = code(basicBoilerplate("""
         |var numbers = new List<int>();

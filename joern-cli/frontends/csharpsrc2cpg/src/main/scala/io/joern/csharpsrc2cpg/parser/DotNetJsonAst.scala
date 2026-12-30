@@ -276,6 +276,8 @@ object DotNetJsonAst {
 
   object MemberBindingExpression extends BaseExpr
 
+  object ElementBindingExpression extends BaseExpr
+
   object SuppressNullableWarningExpression extends BaseExpr
 
   object AttributeList extends BaseExpr

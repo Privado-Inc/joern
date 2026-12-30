@@ -481,4 +481,26 @@ class PropertySetterTests extends CSharpCode2CpgFixture {
     }
   }
 
+  "setting a property through `?.`" should {
+    def setterCall(statement: String) = {
+      val cpg = code(s"""
+          |class User { public string Email { get; set; } }
+          |class Foo { void Run(User user, string email) { $statement } }
+          |""".stripMargin)
+      cpg.method.nameExact("Run").call.nameExact("set_Email").l
+    }
+
+    "be lowered to a call of the setter" in {
+      inside(setterCall("user?.Email = email;")) { case setter :: Nil =>
+        setter.argument(0).start.isIdentifier.name.l shouldBe List("user")
+        setter.argument(1).start.isIdentifier.name.l shouldBe List("email")
+      }
+    }
+
+    "read the property only for a compound assignment" in {
+      inside(setterCall("user?.Email += email;")) { case setter :: Nil =>
+        setter.argument(1).ast.isCall.nameExact("get_Email").size shouldBe 1
+      }
+    }
+  }
 }
