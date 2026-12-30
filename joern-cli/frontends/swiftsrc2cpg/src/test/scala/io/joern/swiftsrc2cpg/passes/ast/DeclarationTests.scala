@@ -374,8 +374,16 @@ class DeclarationTests extends SwiftSrc2CpgSuite {
       |  init ? (char: Character) { }
       |}
       |""".stripMargin)
-      val List(s)          = cpg.typeDecl.nameExact("S").l
-      val List(initMethod) = s.method.nameExact("init").l
+      val List(s) = cpg.typeDecl.nameExact("S").l
+      s.method.nameExact("init").parameter.nameNot("self").name.l shouldBe List(
+        "int",
+        "uint",
+        "float",
+        "string",
+        "double",
+        "char"
+      )
+      val initMethod = s.method.nameExact("init").head
       initMethod.fullName shouldBe "Test0.swift:<global>.S.init:(int:Swift.Int)->Test0.swift:<global>.S"
       initMethod.signature shouldBe "(int:Swift.Int)->Test0.swift:<global>.S"
       initMethod.code shouldBe "init!(int: Int) { }"

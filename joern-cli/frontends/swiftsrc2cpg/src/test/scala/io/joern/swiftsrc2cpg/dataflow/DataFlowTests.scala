@@ -1558,4 +1558,69 @@ class DataFlowTestsWithCallDepth extends DataFlowCodeToCpgSuite {
     }
   }
 
+  "Optional bindings that reuse the name of the value they unwrap" should {
+    val cpg = code("""
+        |func one(secret: String?) {
+        |  if let secret = secret { sinkIf(secret) }
+        |  guard let secret = secret else { return }
+        |  sinkGuard(secret)
+        |}
+        |func two(first: Reply?) {
+        |  if let first = first, let text = first.text { sinkSecond(text) }
+        |}
+        |""".stripMargin)
+
+    "read the outer value on the right-hand side" in {
+      cpg.assignment.code("<tmp>\\d+ = .*").source.code.toSet shouldBe Set("secret", "first", "<tmp>0.text")
+    }
+
+    "pass the data on" in {
+      def reaches(sink: String, name: String) =
+        cpg.call.nameExact(sink).argument.argumentIndex(1).reachableBy(cpg.parameter.nameExact(name)).nonEmpty
+      reaches("sinkIf", "secret") shouldBe true
+      reaches("sinkGuard", "secret") shouldBe true
+      reaches("sinkSecond", "first") shouldBe true
+    }
+  }
+
+  "Observers of a property with a first value" should {
+    val cpg = code("""
+        |class Model {
+        |  @Published var text: String = "" {
+        |    willSet { before(newValue) }
+        |    didSet { after(self.text, oldValue) }
+        |  }
+        |  var plain = 1
+        |}
+        |""".stripMargin)
+
+    "be methods of the type" in {
+      val observers = cpg.typeDecl.nameExact("Model").method.name("text.*").l
+      observers.name.toSet shouldBe Set("text.willSet", "text.didSet")
+      observers.fullName.toSet shouldBe Set(
+        "Test0.swift:<global>.Model.text.willSet:Swift.String",
+        "Test0.swift:<global>.Model.text.didSet:Swift.String"
+      )
+      cpg.method.nameExact("text.willSet").parameter.name.l shouldBe List("self", "newValue")
+      cpg.method.nameExact("text.didSet").parameter.name.l shouldBe List("self", "oldValue")
+      cpg.member.nameExact("text").size shouldBe 1
+    }
+  }
+
+  "A type with several initializers" should {
+    val cpg = code("""
+        |class Client {
+        |  let host = "a"
+        |  init(key: String) { store(key) }
+        |  convenience init(token: String, id: Int) { send(token) }
+        |}
+        |""".stripMargin)
+
+    "keep the body of each" in {
+      cpg.typeDecl.nameExact("Client").method.nameExact("init").size shouldBe 2
+      cpg.call.name("store", "send").method.name.l shouldBe List("init", "init")
+      cpg.member.nameExact("host").size shouldBe 1
+    }
+  }
+
 }
