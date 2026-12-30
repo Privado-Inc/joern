@@ -712,6 +712,32 @@ trait AstCreatorHelper(implicit withSchemaValidation: ValidationMode) { this: As
     }
   }
 
+  /** Runs `translate`, which translates the initializer of a binding, with only the names that are visible there: those
+    * of the bindings before it. In `if let name = name` the right-hand side is the outer `name`, not the new one.
+    */
+  private def withNamesBoundBefore[T](info: BindingInfo, bindingInfos: Seq[BindingInfo])(translate: => T): T = {
+    val allNames = optionalBindingNames.toList
+    optionalBindingNames.clear()
+    bindingInfos
+      .filter(other => (other ne info) && other.binding.startOffset.zip(info.binding.startOffset).forall(_ < _))
+      .sortBy(_.binding.startOffset)
+      .foreach(registerBindingNames)
+    val result = translate
+    optionalBindingNames.clear()
+    optionalBindingNames ++= allNames
+    result
+  }
+
+  private def registerBindingNames(info: BindingInfo): Unit = {
+    info.tmpName.foreach { tmpName =>
+      info.tuplePattern match {
+        case Some(pattern)            => registerTuplePatternBindings(pattern, tmpName)
+        case None if !info.isWildcard => optionalBindingNames.put(info.localName, (tmpName, List.empty))
+        case None                     => // binds no name
+      }
+    }
+  }
+
   protected def handleOptionalBindingConditions[T](
     conditions: Iterable[ConditionElementSyntax],
     onAllSimple: Seq[OptionalBindingConditionSyntax] => T,
@@ -808,7 +834,8 @@ trait AstCreatorHelper(implicit withSchemaValidation: ValidationMode) { this: As
             val tmpType      = tupleSubjectType(tmpName)
             val tmpIdentNode = identifierNode(info.binding, tmpName, tmpName, tmpType)
             scope.addVariableReference(tmpName, tmpIdentNode, tmpType, EvaluationStrategies.BY_REFERENCE)
-            val initAst   = astForNode(info.binding.initializer.get.value)
+            val initAst =
+              withNamesBoundBefore(info, bindingInfos)(astForNode(info.binding.initializer.get.value))
             val assignAst = createAssignmentCallAst(
               info.binding,
               Ast(tmpIdentNode),

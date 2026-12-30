@@ -66,6 +66,10 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
     else { allMembers.filterNot(isConstructor) }
   }
 
+  /** The names Swift gives to the value an accessor is called with. */
+  private val defaultAccessorParameters: Map[String, String] =
+    Map("set" -> "newValue", "willSet" -> "newValue", "didSet" -> "oldValue")
+
   private def isInitializedMember(node: DeclSyntax): Boolean = node match {
     case v: VariableDeclSyntax =>
       v.bindings.children.exists(c =>
@@ -338,10 +342,20 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
     // adding all other members and retrieving their initialization calls
     createDeclConstructor(node, typeDeclNode_, memberInits)
 
+    // a type may have more than one constructor; the initialization calls above are part of the first one
+    declMembers(node).filter(isConstructor).drop(1).foreach {
+      case constructor: InitializerDeclSyntax =>
+        astForFunctionLike(constructor, methodBlockContent = List.empty, Some(typeDeclNode_))
+      case _ => // the constructor of another kind of declaration
+    }
+
     // adding all static members and retrieving their initialization calls
     if (staticMemberInits.nonEmpty) {
       createStaticConstructor(node, staticMemberInits, typeDeclNode_)
     }
+
+    // observers are methods of the type, not of the constructor that sets the first value of their property
+    initializedMembers.foreach(astForObservers)
 
     // adding all class methods / functions and uninitialized members
     classMethodsAndUninitialized.foreach(member => astForDeclMember(member, typeDeclNode_))
@@ -1020,8 +1034,8 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
     val selfParameterNodeAst = Ast(selfParameterNode)
 
     val accessorSpecifier = code(node.accessorSpecifier)
-    val parameterAsts     = if (parameters.isEmpty && accessorSpecifier == "set") {
-      val name          = "newValue" // Swift default parameter name for set accessors
+    val parameterAsts     = if (parameters.isEmpty && defaultAccessorParameters.contains(accessorSpecifier)) {
+      val name          = defaultAccessorParameters(accessorSpecifier)
       val parameterNode = parameterInNode(node, name, name, 1, false, EvaluationStrategies.BY_VALUE, Some(tpe))
       scope.addVariable(name, parameterNode, parameterNode.typeFullName, VariableScopeManager.ScopeType.MethodScope)
       Ast(parameterNode) +: additionalParameter.map(astForNode)
@@ -1195,8 +1209,8 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
     val selfParameterNodeAst = Ast(selfParameterNode)
 
     val accessorSpecifier = code(node.accessorSpecifier)
-    val parameterAsts     = if (parameters.isEmpty && accessorSpecifier == "set") {
-      val name          = "newValue" // Swift default parameter name for set accessors
+    val parameterAsts     = if (parameters.isEmpty && defaultAccessorParameters.contains(accessorSpecifier)) {
+      val name          = defaultAccessorParameters(accessorSpecifier)
       val parameterNode = parameterInNode(node, name, name, 1, false, EvaluationStrategies.BY_VALUE, Some(tpe))
       scope.addVariable(name, parameterNode, parameterNode.typeFullName, VariableScopeManager.ScopeType.MethodScope)
       Ast(parameterNode) +: additionalParameter.map(astForNode)
@@ -1229,6 +1243,22 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
 
     Ast.storeInDiffGraph(astForMethod, diffGraph)
     diffGraph.addEdge(methodAstParentStack.head, methodNode_, EdgeTypes.AST)
+  }
+
+  /** `didSet` and `willSet` of the properties that have a first value. */
+  private def astForObservers(node: DeclSyntax): Unit = node match {
+    case variableDecl: VariableDeclSyntax =>
+      variableDecl.bindings.children.filter(_.initializer.isDefined).foreach { binding =>
+        val name         = AstCreatorHelper.cleanName(code(binding.pattern))
+        val typeFullName = fullnameProvider
+          .typeFullname(binding.pattern)
+          .orElse(binding.typeAnnotation.map(annotation => AstCreatorHelper.cleanType(code(annotation.`type`))))
+          .getOrElse(Defines.Any)
+        binding.accessorBlock.map(_.accessors).collect { case accessorList: AccessorDeclListSyntax =>
+          accessorList.children.foreach(astForAccessor(_, name, typeFullName))
+        }
+      }
+    case _ => // has no observers
   }
 
   private def astForVariableDeclSyntax(variableDecl: VariableDeclSyntax, isTypeDeclMember: Boolean = false): Ast = {
@@ -1328,6 +1358,8 @@ trait AstForDeclSyntaxCreator(implicit withSchemaValidation: ValidationMode) {
             }
 
             binding.accessorBlock.map(_.accessors).collect {
+              case _: AccessorDeclListSyntax if isTypeDeclMember && binding.initializer.isDefined =>
+              // see astForObservers
               case accessorList: AccessorDeclListSyntax =>
                 accessorList.children.foreach(astForAccessor(_, name, typeFullName))
               case block: CodeBlockItemListSyntax =>
