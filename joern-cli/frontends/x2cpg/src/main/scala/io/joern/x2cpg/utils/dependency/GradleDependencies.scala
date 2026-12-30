@@ -246,28 +246,29 @@ object GradleDependencies {
         Try(Files.createTempFile(initScriptPrefix, "")) match {
           case Success(initScriptFile) =>
             FileUtil.deleteOnExit(initScriptFile)
-            Try(makeConnection(projectDir.toFile)) match {
-              case Success(connection) =>
-                Using.resource(connection) { c =>
-                  val gradleVersion = getGradleVersionMajorMinor(connection)
-                  val initScript    =
-                    makeInitScript(destinationDir, gradleVersion, projectNameOverride, configurationNameOverride)
-                  Files.writeString(initScriptFile, initScript.contents)
-                  runGradleTask(c, initScript.taskName, destinationDir, initScriptFile.toString).map {
-                    case (projectName, dependencies) =>
-                      projectName -> dependencies.map { dependency =>
-                        if (!dependency.endsWith(aarFileExtension))
-                          dependency
-                        else
-                          extractClassesJarFromAar(Paths.get(dependency)) match {
-                            case Some(path) => path.toString
-                            case None       => dependency
-                          }
+            // Errors after connecting have to be handled as well. The connection starts Gradle on first use, so an old
+            // Gradle version that does not support the current JDK, or a failed download, only shows up at that point.
+            Using(makeConnection(projectDir.toFile)) { connection =>
+              val gradleVersion = getGradleVersionMajorMinor(connection)
+              val initScript    =
+                makeInitScript(destinationDir, gradleVersion, projectNameOverride, configurationNameOverride)
+              Files.writeString(initScriptFile, initScript.contents)
+              runGradleTask(connection, initScript.taskName, destinationDir, initScriptFile.toString).map {
+                case (projectName, dependencies) =>
+                  projectName -> dependencies.map { dependency =>
+                    if (!dependency.endsWith(aarFileExtension))
+                      dependency
+                    else
+                      extractClassesJarFromAar(Paths.get(dependency)) match {
+                        case Some(path) => path.toString
+                        case None       => dependency
                       }
                   }
-                }
-              case Failure(ex) =>
-                logger.warn(s"Caught exception while trying to establish a Gradle connection: ${ex.getMessage}")
+              }
+            } match {
+              case Success(dependencies) => dependencies
+              case Failure(ex)           =>
+                logger.warn(s"Caught exception while using the Gradle connection: ${ex.getMessage}")
                 logger.debug(s"Full exception: ", ex)
                 List.empty
             }
