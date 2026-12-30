@@ -696,6 +696,24 @@ class DataflowTests extends DataFlowCodeToCpgSuite {
     }
   }
 
+  "Flow from a fallback literal in a field initializer to a use of the field in another method" in {
+    val cpg = code("""
+        |class Client {
+        |  constructor() {
+        |    this.url = process.env.CLIENT_URL || 'https://client.example.com';
+        |  }
+        |  save() {
+        |    sink(this.url);
+        |  }
+        |}
+        |""".stripMargin)
+    val source = cpg.literal.code(".*client.example.com.*").l
+    val sink   = cpg.call.nameExact("sink").argument(1).l
+    source.size shouldBe 1
+    sink.size shouldBe 1
+    sink.reachableBy(source).size shouldBe 1
+  }
+
   "Field access on TemplatedDom directly" should {
     val cpg = code("""
      |import { useRouter } from "next/router";
