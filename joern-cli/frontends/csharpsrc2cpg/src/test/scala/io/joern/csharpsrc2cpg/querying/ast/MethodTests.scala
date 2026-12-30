@@ -162,4 +162,23 @@ class MethodTests extends CSharpCode2CpgFixture {
       }
     }
   }
+
+  "a constructor with an expression body" should {
+    val cpg = code("""
+        |class User
+        |{
+        |  private string _name;
+        |  public User(string name) => _name = name;
+        |  public void After() { }
+        |}
+        |""".stripMargin)
+
+    "contain the expression" in {
+      cpg.method.isConstructor.body.astChildren.isCall.code.l shouldBe List("_name = name")
+    }
+
+    "not make the rest of the file disappear" in {
+      cpg.method.nameExact("After").size shouldBe 1
+    }
+  }
 }

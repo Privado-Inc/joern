@@ -202,4 +202,108 @@ class ConditionalAccessTests extends CSharpCode2CpgFixture {
     }
   }
 
+  /** A file is dropped as a whole if one of its expressions cannot be read, so the last statement has to be there. */
+  private def codeInMethod(statement: String) =
+    code(s"""
+        |class Foo
+        |{
+        | void DoStuff(Request request, string email)
+        | {
+        |   $statement
+        |   Console.WriteLine("last");
+        | }
+        |}
+        |""".stripMargin)
+
+  "`request?.Query[\"id\"]`" should {
+    val cpg = codeInMethod("var x = request?.Query[\"id\"];")
+
+    "be lowered as `request.Query[\"id\"]`" in {
+      inside(cpg.call.nameExact(Operators.indexAccess).l) { case indexAccess :: Nil =>
+        indexAccess.code shouldBe "request?.Query[\"id\"]"
+        indexAccess.argument(2).code shouldBe "\"id\""
+        inside(indexAccess.argument(1)) { case query: Call =>
+          query.name shouldBe Operators.fieldAccess
+          query.code shouldBe "request?.Query"
+          query.argument(1).start.isIdentifier.name.l shouldBe List("request")
+        }
+      }
+    }
+
+    "keep the rest of the file" in {
+      cpg.literal.codeExact("\"last\"").size shouldBe 1
+    }
+  }
+
+  "`request?[0]?.Name`" should {
+    val cpg = codeInMethod("var x = request?[0]?.Name;")
+
+    "be lowered as `request[0].Name`" in {
+      inside(cpg.fieldAccess.where(_.fieldIdentifier.canonicalNameExact("Name")).l) { case name :: Nil =>
+        inside(name.argument(1)) { case indexAccess: Call =>
+          indexAccess.name shouldBe Operators.indexAccess
+          indexAccess.argument(1).start.isIdentifier.name.l shouldBe List("request")
+          indexAccess.argument(2).code shouldBe "0"
+        }
+      }
+      cpg.literal.codeExact("\"last\"").size shouldBe 1
+    }
+  }
+
+  "`request?.User!.Email`" should {
+    val cpg = codeInMethod("var x = request?.User!.Email;")
+
+    "be lowered as `request.User.Email`" in {
+      inside(cpg.fieldAccess.where(_.fieldIdentifier.canonicalNameExact("Email")).l) { case access :: Nil =>
+        inside(access.argument(1)) { case user: Call =>
+          user.name shouldBe Operators.fieldAccess
+          user.argument(1).start.isIdentifier.name.l shouldBe List("request")
+        }
+      }
+      cpg.literal.codeExact("\"last\"").size shouldBe 1
+    }
+  }
+
+  "`request?.Handler()(email)`" should {
+    val cpg = codeInMethod("request?.Handler()(email);")
+
+    "be lowered as a call of the returned delegate" in {
+      inside(cpg.call.nameExact("Invoke").l) { case invoke :: Nil =>
+        invoke.argument(0).start.isCall.name.l shouldBe List("Handler")
+        invoke.argument(1).start.isIdentifier.name.l shouldBe List("email")
+      }
+      cpg.literal.codeExact("\"last\"").size shouldBe 1
+    }
+  }
+
+  "`request?.Items.Add(email)`" should {
+    val cpg = codeInMethod("request?.Items.Add(email);")
+
+    "keep the member before the call" in {
+      inside(cpg.call.nameExact("Add").l) { case add :: Nil =>
+        add.argument(0).code shouldBe "request?.Items"
+        add.argument(1).start.isIdentifier.name.l shouldBe List("email")
+      }
+    }
+  }
+
+  "calls of an expression that is not a name" should {
+    "keep the member that is read from the result of a generic method" in {
+      val cpg = codeInMethod("var x = Get<User>(email).Name;")
+      inside(cpg.fieldAccess.where(_.fieldIdentifier.canonicalNameExact("Name")).l) { case name :: Nil =>
+        name.argument(1).start.isCall.name.l shouldBe List("Get")
+      }
+      cpg.literal.codeExact("\"last\"").size shouldBe 1
+    }
+
+    "pass the arguments to a delegate that is stored in a collection" in {
+      val cpg = codeInMethod("var x = handlers[\"k\"](email).Name;")
+      inside(cpg.call.nameExact("Invoke").l) { case invoke :: Nil =>
+        invoke.argument(0).start.isCall.name.l shouldBe List(Operators.indexAccess)
+        invoke.argument(1).start.isIdentifier.name.l shouldBe List("email")
+      }
+      cpg.literal.codeExact("\"last\"").size shouldBe 1
+    }
+  }
+
 }

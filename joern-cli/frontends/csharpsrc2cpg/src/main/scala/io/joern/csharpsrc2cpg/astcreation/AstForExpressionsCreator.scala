@@ -11,8 +11,9 @@ import io.shiftleft.codepropertygraph.generated.nodes.{NewLiteral, NewTypeRef}
 import io.shiftleft.codepropertygraph.generated.{DispatchTypes, Operators}
 import ujson.Value
 
+import scala.annotation.tailrec
 import scala.collection.mutable.ArrayBuffer
-import scala.util.Try
+import scala.util.{Failure, Success, Try}
 trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { this: AstCreator =>
 
   def astForExpressionStatement(expr: DotNetNodeInfo): Seq[Ast] = {
@@ -527,20 +528,27 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
   }
 
   private def astForInvocationExpression(invocationExpr: DotNetNodeInfo): Seq[Ast] = {
-    val expression   = createDotNetNodeInfo(invocationExpr.json(ParserKeys.Expression))
-    val callName     = nameFromNode(expression)
+    val expression   = withoutSuppressNullableWarning(createDotNetNodeInfo(invocationExpr.json(ParserKeys.Expression)))
     val argumentList = createDotNetNodeInfo(invocationExpr.json(ParserKeys.ArgumentList))
 
     expression.node match {
-      case SimpleMemberAccessExpression | SuppressNullableWarningExpression =>
+      case SimpleMemberAccessExpression =>
         val baseAst = astForNode(createDotNetNodeInfo(expression.json(ParserKeys.Expression)))
-        astForMemberAccessInvocation(invocationExpr, baseAst.headOption, argumentList, callName)
-      case IdentifierName | MemberBindingExpression =>
-        astForIdentifierInvocation(invocationExpr, argumentList, callName)
-      case x =>
-        logger.warn(s"Unhandled LHS $x for InvocationExpression")
-        Nil
+        astForMemberAccessInvocation(invocationExpr, baseAst.headOption, argumentList, nameFromNode(expression))
+      case IdentifierName | GenericName | MemberBindingExpression =>
+        astForIdentifierInvocation(invocationExpr, argumentList, nameFromNode(expression))
+      case _ =>
+        // The value of any other expression is a delegate, e.g. `handlers[0](x)`, which is short for
+        // `handlers[0].Invoke(x)`
+        astForMemberAccessInvocation(invocationExpr, astForNode(expression).headOption, argumentList, "Invoke")
     }
+  }
+
+  @tailrec
+  private def withoutSuppressNullableWarning(expr: DotNetNodeInfo): DotNetNodeInfo = expr.node match {
+    case SuppressNullableWarningExpression =>
+      withoutSuppressNullableWarning(createDotNetNodeInfo(expr.json(ParserKeys.Operand)))
+    case _ => expr
   }
 
   /** Handles expressions like `foo.MyField`, where `MyField` is known to be a getter property. Getters are lowered into
@@ -587,7 +595,8 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
 
   private def astForSimpleMemberAccessExpression(accessExpr: DotNetNodeInfo): Seq[Ast] = {
     val fieldIdentifierName = nameFromNode(accessExpr)
-    val baseAst             = astForNode(createDotNetNodeInfo(accessExpr.json(ParserKeys.Expression))).head
+    val base                = createDotNetNodeInfo(accessExpr.json(ParserKeys.Expression))
+    val baseAst             = astForNode(base).headOption.getOrElse(Ast(unknownNode(base, code(base))))
     val baseTypeFullName    = getTypeFullNameFromAstNode(baseAst)
 
     // The typical field access resolving mechanism
@@ -689,7 +698,7 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
 
     val assignmentNode = operatorCallNode(node, s"$tmpName = ${code(node)}", Operators.assignment, Option(typeFullName))
     val assignmentAst  = callAst(assignmentNode, Seq(tmpAst(), objectAst))
-    val memberAsts     = astsForInitializerExpressions(initializer, () => tmpAst(), typeFullName)
+    val memberAsts     = astsForInitializerExpressions(initializer, tmpName, () => tmpAst(), typeFullName)
 
     blockAst(
       blockNode(node, code(node), typeFullName),
@@ -700,20 +709,60 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
   /** The assignments an initializer stands for, on the object `base` creates the AST of.
     *
     * An element of a collection is written as an assignment to its index, instead of a call to the collection's `Add`,
-    * which does not occur in the code.
+    * which does not occur in the code. The code of a target starts with `baseName`, because the data flow engine tells
+    * the members of different objects apart by their code.
     */
   private def astsForInitializerExpressions(
     initializer: DotNetNodeInfo,
+    baseName: String,
     base: () => Ast,
     baseTypeFullName: String
   ): Seq[Ast] = {
     val maxElements = 1000
 
-    def indexAccessAst(node: DotNetNodeInfo, indexAsts: Seq[Ast]): Ast =
-      callAst(operatorCallNode(node, Operators.indexAccess, None), base() +: indexAsts)
+    def indexAccessAst(node: DotNetNodeInfo, targetCode: String, indexAsts: Seq[Ast]): Ast =
+      callAst(operatorCallNode(node, targetCode, Operators.indexAccess, None), base() +: indexAsts)
+
+    def elementAccessAst(node: DotNetNodeInfo, index: Int): Ast = {
+      val indexAst = Ast(literalNode(node, index.toString, BuiltinTypes.DotNetTypeMap(BuiltinTypes.Int)))
+      indexAccessAst(node, s"$baseName[$index]", indexAst :: Nil)
+    }
 
     def assignmentAst(node: DotNetNodeInfo, target: Ast, value: Seq[Ast]): Ast =
       callAst(operatorCallNode(node, Operators.assignment, None), target +: value)
+
+    def astForInitializerExpression(expression: DotNetNodeInfo, index: Int): Ast = expression.node match {
+      case SimpleAssignmentExpression =>
+        val left  = createDotNetNodeInfo(expression.json(ParserKeys.Left))
+        val right = createDotNetNodeInfo(expression.json(ParserKeys.Right))
+
+        val (target, targetTypeFullName) = left.node match {
+          case ImplicitElementAccess =>
+            val argumentList = createDotNetNodeInfo(left.json(ParserKeys.ArgumentList))
+            val target       = () => indexAccessAst(left, s"$baseName${code(left)}", astForArgumentList(argumentList))
+            (target, Defines.Any)
+          case _ =>
+            val memberName   = nameFromNode(left)
+            val typeFullName = initializedMemberType(memberName, baseTypeFullName)
+            (() => fieldAccessAst(left, left, base(), s"$baseName.$memberName", memberName, typeFullName), typeFullName)
+        }
+
+        right.node match {
+          // `Foo = { Bar = x }` sets members of the object that `Foo` already holds
+          case ObjectInitializerExpression | CollectionInitializerExpression =>
+            val value = astForInitializedObject(right, target(), targetTypeFullName, right)
+            assignmentAst(expression, target(), value :: Nil)
+          case _ =>
+            assignmentAst(expression, target(), astForOperand(right))
+        }
+      case ComplexElementInitializerExpression =>
+        // `{ key, value }` in a dictionary, or the arguments of any other `Add`. All of them end up in the collection.
+        val parts = expression.json(ParserKeys.Expressions).arr.toSeq.map(createDotNetNodeInfo).flatMap(astForOperand)
+        val value = callAst(operatorCallNode(expression, Operators.arrayInitializer, None), parts)
+        assignmentAst(expression, elementAccessAst(expression, index), value :: Nil)
+      case _ =>
+        assignmentAst(expression, elementAccessAst(expression, index), astForOperand(expression))
+    }
 
     initializer
       .json(ParserKeys.Expressions)
@@ -722,37 +771,14 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
       .take(maxElements)
       .map(createDotNetNodeInfo)
       .zipWithIndex
-      .flatMap {
-        case (assignment, _) if assignment.node == SimpleAssignmentExpression =>
-          val left  = createDotNetNodeInfo(assignment.json(ParserKeys.Left))
-          val right = createDotNetNodeInfo(assignment.json(ParserKeys.Right))
-
-          val (target, targetTypeFullName) = left.node match {
-            case ImplicitElementAccess =>
-              val target =
-                () => indexAccessAst(left, astForArgumentList(createDotNetNodeInfo(left.json(ParserKeys.ArgumentList))))
-              (target, Defines.Any)
-            case _ =>
-              val memberName   = nameFromNode(left)
-              val typeFullName = initializedMemberType(memberName, baseTypeFullName)
-              (() => fieldAccessAst(left, left, base(), code(left), memberName, typeFullName), typeFullName)
-          }
-
-          right.node match {
-            // `Foo = { Bar = x }` sets members of the object that `Foo` already holds
-            case ObjectInitializerExpression | CollectionInitializerExpression =>
-              val value = astForInitializedObject(right, target(), targetTypeFullName, right)
-              assignmentAst(assignment, target(), value :: Nil) :: Nil
-            case _ =>
-              assignmentAst(assignment, target(), astForOperand(right)) :: Nil
-          }
-        case (element, _) if element.node == ComplexElementInitializerExpression =>
-          // `{ key, value }` in a dictionary
-          val parts = element.json(ParserKeys.Expressions).arr.toSeq.map(createDotNetNodeInfo).map(astForOperand)
-          parts.lastOption.map(value => assignmentAst(element, indexAccessAst(element, parts.init.flatten), value))
-        case (element, index) =>
-          val indexAst = Ast(literalNode(element, index.toString, BuiltinTypes.DotNetTypeMap(BuiltinTypes.Int)))
-          assignmentAst(element, indexAccessAst(element, indexAst :: Nil), astForOperand(element)) :: Nil
+      .flatMap { case (expression, index) =>
+        // The object is still worth keeping, and so is the rest of the file, if one of its values cannot be lowered
+        Try(astForInitializerExpression(expression, index)) match {
+          case Success(ast)       => ast :: Nil
+          case Failure(exception) =>
+            logger.warn(s"Could not lower '${code(expression)}' in an initializer", exception)
+            Nil
+        }
       }
   }
 
@@ -871,81 +897,58 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
     )
   }
 
-  private def makeMemberAccess(expression: DotNetNodeInfo, name: DotNetNodeInfo): DotNetNodeInfo = {
-    val json = ujson.Obj()
-    json(ParserKeys.Expression) = expression.json.transform(ujson.Value)
-    json(ParserKeys.Name) = name.json.transform(ujson.Value)
-    json(ParserKeys.MetaData) = expression.json(ParserKeys.MetaData).transform(ujson.Value)
-    json(ParserKeys.MetaData)(ParserKeys.Kind) = "ast.SimpleMemberAccessExpression"
-
-    expression.copy(node = SimpleMemberAccessExpression, json = json)
-  }
-
-  private def makeInvocation(expression: DotNetNodeInfo, args: DotNetNodeInfo): DotNetNodeInfo = {
-    val json = ujson.Obj()
-    json(ParserKeys.Expression) = expression.json.transform(ujson.Value)
-    json(ParserKeys.ArgumentList) = args.json.transform(ujson.Value)
-    json(ParserKeys.MetaData) = expression.json(ParserKeys.MetaData).transform(ujson.Value)
-    json(ParserKeys.MetaData)(ParserKeys.Kind) = "ast.InvocationExpression"
-
-    expression.copy(node = InvocationExpression, json = json)
-  }
-
-  /** Traverses the "spine" of a chained `?.`/`.` expression. For instance, `x?.y.z?.w` becomes [x, y, z, w]. Notice
-    * that, whereas `.` is left-associative, `?.` is right-associative.
+  /** Handles `x?.y` expressions as if they were `x.y`.
+    *
+    * The parser keeps the part after `?` as a complete expression, whose innermost receiver is left open: `.y` or
+    * `[0]`. Filling in `x` there gives the expression without `?`, whatever else follows in the chain.
     */
-  private def traverseConditionalAccessSpine(expr: DotNetNodeInfo): Seq[DotNetNodeInfo] = {
-    expr.node match {
-      case ConditionalAccessExpression =>
-        val lhs = createDotNetNodeInfo(expr.json(ParserKeys.Expression))
-        val rhs = createDotNetNodeInfo(expr.json(ParserKeys.WhenNotNull))
-        lhs +: traverseConditionalAccessSpine(rhs)
-      case SimpleMemberAccessExpression =>
-        val lhs = createDotNetNodeInfo(expr.json(ParserKeys.Expression))
-        val rhs = createDotNetNodeInfo(expr.json(ParserKeys.Name))
-        traverseConditionalAccessSpine(lhs) :+ rhs
-      case _ =>
-        expr :: Nil
-    }
-  }
-
-  /** Given a sequence of nodes [x, y, z, w], creates the corresponding [[DotNetNodeInfo]] for `x.y.z.w`.
-    */
-  private def rebuildSpineAsMemberAccesses(spine: Seq[DotNetNodeInfo]): Option[DotNetNodeInfo] = {
-    def combine(lhs: DotNetNodeInfo, rhs: DotNetNodeInfo): DotNetNodeInfo = rhs.node match {
-      case MemberBindingExpression =>
-        val name = createDotNetNodeInfo(rhs.json(ParserKeys.Name))
-        makeMemberAccess(lhs, name)
-      case InvocationExpression =>
-        val name = createDotNetNodeInfo(rhs.json(ParserKeys.Expression)(ParserKeys.Name))
-        val args = createDotNetNodeInfo(rhs.json(ParserKeys.ArgumentList))
-        makeInvocation(makeMemberAccess(lhs, name), args)
-      case SimpleMemberAccessExpression =>
-        val expr = createDotNetNodeInfo(rhs.json(ParserKeys.Expression))
-        val name = createDotNetNodeInfo(rhs.json(ParserKeys.Name))
-        makeMemberAccess(makeMemberAccess(lhs, expr), name)
-      case _ =>
-        makeMemberAccess(lhs, rhs)
-    }
-
-    spine.foldLeft(None: Option[DotNetNodeInfo]) { case (lhsOpt, rhs) => lhsOpt.map(combine(_, rhs)).orElse(Some(rhs)) }
-  }
-
-  /** Handles `x?.y` expressions, by rewriting ConditionalAccessExpressions into SimpleMemberAccessExpresions, i.e.
-    * handling them as if they were `x.y`.
-    */
-  private def astForConditionalAccessExpression(condAccExpr: DotNetNodeInfo): Seq[Ast] =
-    rebuildSpineAsMemberAccesses(traverseConditionalAccessSpine(condAccExpr)) match {
-      case None =>
-        logger.warn(s"Failed to rewrite ${code(condAccExpr)}. Skipping")
-        Nil
+  private def astForConditionalAccessExpression(condAccExpr: DotNetNodeInfo): Seq[Ast] = {
+    val receiver = createDotNetNodeInfo(condAccExpr.json(ParserKeys.Expression))
+    withReceiver(createDotNetNodeInfo(condAccExpr.json(ParserKeys.WhenNotNull)), receiver) match {
       case Some(rewritten) => astForNode(rewritten)
+      case None            =>
+        logger.warn(s"Failed to rewrite ${code(condAccExpr)}. Only its receiver is kept")
+        astForNode(receiver)
+    }
+  }
+
+  /** Fills in the open receiver of an expression that follows a `?`. */
+  private def withReceiver(expr: DotNetNodeInfo, receiver: DotNetNodeInfo): Option[DotNetNodeInfo] = {
+    def rewrite(kind: String, replacements: (String, DotNetNodeInfo)*): DotNetNodeInfo = {
+      val json = ujson.Obj.from(expr.json.obj.toSeq)
+      replacements.foreach { case (key, node) => json(key) = node.json }
+      val metaData = ujson.Obj.from(expr.json(ParserKeys.MetaData).obj.toSeq)
+      metaData(ParserKeys.Kind) = s"ast.$kind"
+      metaData(ParserKeys.Code) = s"${receiver.code}?${expr.code}"
+      List(ParserKeys.LineStart, ParserKeys.ColumnStart).foreach { key =>
+        metaData(key) = receiver.json(ParserKeys.MetaData)(key)
+      }
+      json(ParserKeys.MetaData) = metaData
+      createDotNetNodeInfo(json)
     }
 
-  private def astForSuppressNullableWarningExpression(suppressNullableExpr: DotNetNodeInfo): Seq[Ast] = {
-    val _identifierNode = createDotNetNodeInfo(suppressNullableExpr.json(ParserKeys.Operand))
-    Seq(astForIdentifier(_identifierNode))
+    def child(key: String): DotNetNodeInfo = createDotNetNodeInfo(expr.json(key))
+
+    expr.node match {
+      case MemberBindingExpression =>
+        Some(rewrite(SimpleMemberAccessExpression.toString, ParserKeys.Expression -> receiver))
+      case ElementBindingExpression =>
+        Some(rewrite(ElementAccessExpression.toString, ParserKeys.Expression -> receiver))
+      case SimpleMemberAccessExpression | ElementAccessExpression | InvocationExpression =>
+        withReceiver(child(ParserKeys.Expression), receiver)
+          .map(inner => rewrite(expr.node.toString, ParserKeys.Expression -> inner))
+      case ConditionalAccessExpression =>
+        withReceiver(child(ParserKeys.Expression), receiver).flatMap(withReceiver(child(ParserKeys.WhenNotNull), _))
+      case SuppressNullableWarningExpression =>
+        withReceiver(child(ParserKeys.Operand), receiver)
+          .map(inner => rewrite(expr.node.toString, ParserKeys.Operand -> inner))
+      case _ => None
+    }
   }
+
+  /** The `!` in `x!` only silences the compiler. */
+  private def astForSuppressNullableWarningExpression(suppressNullableExpr: DotNetNodeInfo): Seq[Ast] =
+    astForNode(createDotNetNodeInfo(suppressNullableExpr.json(ParserKeys.Operand)))
 
   protected def astForAttributeLists(attributeList: DotNetNodeInfo): Seq[Ast] = {
     attributeList.json(ParserKeys.Attributes).arr.map(createDotNetNodeInfo).map(astForAttribute).toSeq

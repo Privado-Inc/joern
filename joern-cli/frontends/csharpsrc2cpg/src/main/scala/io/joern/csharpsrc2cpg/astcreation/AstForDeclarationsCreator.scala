@@ -399,7 +399,17 @@ trait AstForDeclarationsCreator(implicit withSchemaValidation: ValidationMode) {
       Seq.empty
     }
 
-    val body = astForBlock(createDotNetNodeInfo(constructorDecl.json(ParserKeys.Body)), prefixAsts = prefixAsts.toList)
+    val body = Option(constructorDecl.json(ParserKeys.Body)).filterNot(_.isNull) match {
+      case Some(block) => astForBlock(createDotNetNodeInfo(block), prefixAsts = prefixAsts.toList)
+      case None        =>
+        // `Foo(int x) => _x = x;`
+        val expressionAsts = constructorDecl.json.obj
+          .get(ParserKeys.ExpressionBody)
+          .filterNot(_.isNull)
+          .toList
+          .flatMap(arrow => astForExpression(createDotNetNodeInfo(arrow(ParserKeys.Expression))))
+        blockAst(blockNode(constructorDecl), prefixAsts.toList ++ expressionAsts)
+    }
 
     scope.popScope()
 

@@ -67,7 +67,7 @@ class ObjectCreationTests extends CSharpCode2CpgFixture {
             member.code shouldBe "Capacity = 10"
             inside(member.argument(1)) { case target: Call =>
               target.name shouldBe Operators.fieldAccess
-              target.code shouldBe "Capacity"
+              target.code shouldBe "<tmp>0.Capacity"
               target.argument.isIdentifier.name.l shouldBe List("<tmp>0")
               target.argument.isFieldIdentifier.canonicalName.l shouldBe List("Capacity")
             }
@@ -86,6 +86,39 @@ class ObjectCreationTests extends CSharpCode2CpgFixture {
       inside(cpg.assignment.where(_.target.isIdentifier.nameExact("y")).source.l) { case (ctor: Call) :: Nil =>
         ctor.name shouldBe Defines.ConstructorMethodName
       }
+    }
+  }
+
+  "a member of the result of a generic call" should {
+    val cpg = code("""
+        |public class Person { public string Email { get; set; } }
+        |public class Loader
+        |{
+        |  public T Get<T>(int id) { return default(T); }
+        |  public void InInitializer(int id) { var a = new Person { Email = Get<Person>(id).Email }; }
+        |  public void InStatement(int id) { var b = Get<Person>(id).Email; }
+        |}
+        |""".stripMargin)
+
+    "be a member access on the call" in {
+      List("InInitializer", "InStatement").foreach { method =>
+        cpg.method.nameExact(method).ast.isCall.nameExact("Get").code.l shouldBe List("Get<Person>(id)")
+        cpg.method.nameExact(method).ast.isCall.code("Get<Person>[(]id[)][.]Email").size shouldBe 1
+      }
+    }
+  }
+
+  "a member of an expression that has no AST" should {
+    val cpg = code("""
+        |public class Loader
+        |{
+        |  public void Run(System.Func<int, System.Func<int, string>> f) { var a = f(1)(2).Length; }
+        |  public void Other() { }
+        |}
+        |""".stripMargin)
+
+    "not remove the file" in {
+      cpg.method.name("Run|Other").name.toSet shouldBe Set("Run", "Other")
     }
   }
 }
