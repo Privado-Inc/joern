@@ -518,7 +518,7 @@ class PhpTypeRecoveryPassTests extends PhpCode2CpgFixture(withPostProcessing = t
     "resolve the correct full name for the wrapped QueryBuilder call off the field" in {
       inside(cpg.method.nameExact("createQueryBuilder").call.name(".*createQueryBuilder").l) {
         case queryBuilderCall :: Nil =>
-          queryBuilderCall.methodFullName shouldBe "Doctrine\\ORM\\EntityManagerInterface.createQueryBuilder"
+          queryBuilderCall.methodFullName shouldBe "Doctrine\\ORM\\EntityManagerInterface.createQueryBuilder.<returnValue>"
       }
     }
 
@@ -639,4 +639,23 @@ class PhpTypeRecoveryPassTests extends PhpCode2CpgFixture(withPostProcessing = t
     }
   }
 
+  "calls on `$this` whose method is declared outside of the code" should {
+    lazy val cpg = code("""
+      |<?php
+      |namespace App\Search;
+      |
+      |class JobRepository extends \Vendor\AbstractRepository {
+      |    public function viaParent($context) { return $this->find($context); }
+      |    public function viaClosure($context) {
+      |        $load = function($value) { return $this->findLater($value); };
+      |        return $load($context);
+      |    }
+      |}
+      |""".stripMargin)
+
+    "have the class in their full name" in {
+      cpg.call.nameExact("find").methodFullName.l shouldBe List("App\\Search\\JobRepository.find")
+      cpg.call.nameExact("findLater").methodFullName.l shouldBe List("App\\Search\\JobRepository.findLater")
+    }
+  }
 }

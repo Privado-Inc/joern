@@ -214,16 +214,12 @@ class AstCreator(
   }
 
   private def astforTraitUseStmt(stmt: PhpTraitUseStmt): Ast = {
-    val affectedMethods = stmt.adaptations
-      .flatMap {
-        case alias: PhpAliasAdaptation =>
-          val changesVisibility = PhpModifiers.containsAccessModifier(alias.newModifier.toList)
-          alias.newName.orElse(Option.when(changesVisibility)(alias.methodName))
-        case precedence: PhpPrecedenceAdaptation => Some(precedence.methodName)
-      }
-      .distinctBy(_.name)
+    // TODO Actually implement this
+    logger.debug(
+      s"Trait use statement encountered. This is not yet supported. Location: $relativeFileName:${line(stmt)}"
+    )
+
     Ast(unknownNode(stmt, code(stmt)).typeFullName(Defines.Any))
-      .withChildren(affectedMethods.map(method => Ast(fieldIdentifierNode(method, method.name, method.name))))
   }
 
   private def astForUseUse(stmt: PhpUseUse, namePrefix: String = ""): Ast = {
