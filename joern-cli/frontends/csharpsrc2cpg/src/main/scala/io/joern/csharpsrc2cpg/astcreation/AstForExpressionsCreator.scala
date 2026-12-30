@@ -244,9 +244,14 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
     assignOp: String,
     rhs: DotNetNodeInfo
   ): Seq[Ast] = {
-    tryResolveSetterInvocation(lhs) match {
-      case Some(setterInfo) => astForSetterAssignmentExpression(assignExpr, setterInfo, lhs, assignOp, rhs)
-      case None             => astForRegularAssignmentExpression(assignExpr, lhs, assignOp, rhs)
+    // `x?.P = RHS` sets `P`, like `x.P = RHS`
+    val target = lhs.node match {
+      case ConditionalAccessExpression => withoutConditionalAccess(lhs).getOrElse(lhs)
+      case _                           => lhs
+    }
+    tryResolveSetterInvocation(target) match {
+      case Some(setterInfo) => astForSetterAssignmentExpression(assignExpr, setterInfo, target, assignOp, rhs)
+      case None             => astForRegularAssignmentExpression(assignExpr, target, assignOp, rhs)
     }
   }
 
@@ -501,7 +506,9 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
     callName: String
   ): Seq[Ast] = {
     // This is when a call is made directly, which could also be made from a static import
-    val argTypes                           = astForArgumentList(argumentList).map(getTypeFullNameFromAstNode).toList
+    // The arguments are lowered only once, because lowering a lambda also stores its method in the graph
+    val arguments                          = astForArgumentList(argumentList)
+    val argTypes                           = arguments.map(getTypeFullNameFromAstNode).toList
     val (receiver, baseType, method, args) = scope
       .tryResolveMethodInvocation(callName, argTypes)
       .orElse(scope.tryResolveMethodInvocation(callName, argTypes, scope.surroundingTypeDeclFullName)) match {
@@ -511,14 +518,12 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
         val typeName     = typeMetaData.flatMap(_.name.split("[.]").lastOption).getOrElse(Defines.Any)
         val typeFullName = typeMetaData.map(_.name)
         val receiverNode = Ast(identifierNode(invocationExpr, typeName, typeName, typeFullName.getOrElse(Defines.Any)))
-        val arguments    = astForArgumentList(argumentList, typeFullName)
         (Option(receiverNode), typeFullName, Option(methodMetaData), arguments)
       case Some(methodMetaData) =>
         // If dynamic, create implicit `this` identifier explicitly
         val typeMetaData = scope.typeForMethod(methodMetaData)
         val typeFullName = typeMetaData.map(_.name)
         val thisAst      = astForThisReceiver(invocationExpr, typeFullName)
-        val arguments    = astForArgumentList(argumentList, typeFullName)
         (Option(thisAst), typeMetaData.map(_.name), Option(methodMetaData), arguments)
       case None =>
         (None, None, None, Seq.empty[Ast])
@@ -773,7 +778,7 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
       .zipWithIndex
       .flatMap { case (expression, index) =>
         // The object is still worth keeping, and so is the rest of the file, if one of its values cannot be lowered
-        Try(astForInitializerExpression(expression, index)) match {
+        scope.tryAndRestore(astForInitializerExpression(expression, index)) match {
           case Success(ast)       => ast :: Nil
           case Failure(exception) =>
             logger.warn(s"Could not lower '${code(expression)}' in an initializer", exception)
@@ -903,13 +908,17 @@ trait AstForExpressionsCreator(implicit withSchemaValidation: ValidationMode) { 
     * `[0]`. Filling in `x` there gives the expression without `?`, whatever else follows in the chain.
     */
   private def astForConditionalAccessExpression(condAccExpr: DotNetNodeInfo): Seq[Ast] = {
-    val receiver = createDotNetNodeInfo(condAccExpr.json(ParserKeys.Expression))
-    withReceiver(createDotNetNodeInfo(condAccExpr.json(ParserKeys.WhenNotNull)), receiver) match {
+    withoutConditionalAccess(condAccExpr) match {
       case Some(rewritten) => astForNode(rewritten)
       case None            =>
         logger.warn(s"Failed to rewrite ${code(condAccExpr)}. Only its receiver is kept")
-        astForNode(receiver)
+        astForNode(createDotNetNodeInfo(condAccExpr.json(ParserKeys.Expression)))
     }
+  }
+
+  private def withoutConditionalAccess(condAccExpr: DotNetNodeInfo): Option[DotNetNodeInfo] = {
+    val receiver = createDotNetNodeInfo(condAccExpr.json(ParserKeys.Expression))
+    withReceiver(createDotNetNodeInfo(condAccExpr.json(ParserKeys.WhenNotNull)), receiver)
   }
 
   /** Fills in the open receiver of an expression that follows a `?`. */
