@@ -114,4 +114,15 @@ class DependencyResolverTests extends AnyWordSpec with Matchers {
       }
     }
   }
+
+  "not throw if the Gradle distribution of the project cannot be used" in {
+    FileUtil.usingTemporaryDirectory("DependencyResolverTests") { tmpDir =>
+      val wrapperProperties = tmpDir / "gradle" / "wrapper" / "gradle-wrapper.properties"
+      wrapperProperties.createWithParentsIfNotExists(createParents = true)
+      Files.writeString(wrapperProperties, s"distributionUrl=${(tmpDir / "missing-gradle-bin.zip").toUri}")
+      Files.writeString(tmpDir / "build.gradle", "apply plugin: 'java'")
+
+      DependencyResolver.getDependencies(tmpDir) shouldBe None
+    }
+  }
 }
