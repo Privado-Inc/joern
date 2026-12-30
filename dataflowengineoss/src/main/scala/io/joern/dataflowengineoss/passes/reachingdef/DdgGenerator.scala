@@ -42,6 +42,17 @@ class DdgGenerator(semantics: Semantics) {
     val allNodes      = in.keys.toList
     val usageAnalyzer = new UsageAnalyzer(problem, in)
 
+    /** Adds an edge from the definition of a variable to its use. A string builder is also defined by the later calls
+      * of a chain, except for uses in the chain itself.
+      */
+    def addEdgeFromDefinition(definition: CfgNode, use: CfgNode): Unit = {
+      addEdge(definition, use, nodeToEdgeLabel(definition))
+      val changedReceivers = StringBuilderChains.changedReceivers(definition)
+      if (changedReceivers.nonEmpty && !changedReceivers.last.astParent.ast.contains(use)) {
+        changedReceivers.foreach(receiver => addEdge(receiver, use, nodeToEdgeLabel(definition)))
+      }
+    }
+
     /** Add an edge from the entry node to each node that does not have other incoming definitions.
       */
     def addEdgesFromEntryNode(): Unit = {
@@ -86,7 +97,7 @@ class DdgGenerator(semantics: Semantics) {
         ins.foreach { in =>
           val inNode = numberToNode(in)
           if (inNode != use) {
-            addEdge(inNode, use, nodeToEdgeLabel(inNode))
+            addEdgeFromDefinition(inNode, use)
           }
         }
       }
@@ -119,7 +130,7 @@ class DdgGenerator(semantics: Semantics) {
           .filterNot(x => numberToNode.get(x).contains(use))
           .flatMap(numberToNode.get)
           .foreach { inElemNode =>
-            addEdge(inElemNode, use, nodeToEdgeLabel(inElemNode))
+            addEdgeFromDefinition(inElemNode, use)
           }
         if (inElements.isEmpty) {
           addEdge(method, ret)
@@ -137,9 +148,7 @@ class DdgGenerator(semantics: Semantics) {
       }
       usageAnalyzer.usedIncomingDefs(paramOut).foreach { case (_, inElements) =>
         inElements.foreach { inElement =>
-          val inElemNode = numberToNode(inElement)
-          val edgeLabel  = nodeToEdgeLabel(inElemNode)
-          addEdge(inElemNode, paramOut, edgeLabel)
+          addEdgeFromDefinition(numberToNode(inElement), paramOut)
         }
       }
     }
